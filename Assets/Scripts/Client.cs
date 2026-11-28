@@ -42,6 +42,8 @@ public class Client : MonoBehaviour {
 
     private float timer;
     private float tickInterval = NetConfig.TickInterval;
+    // How far the clock is into the next tick; the cubes are drawn that far between ticks.
+    private float renderAlpha => timer / tickInterval;
 
     // Newest server state received this frame; older ones are dropped.
     private ServerState pendingState;
@@ -81,18 +83,27 @@ public class Client : MonoBehaviour {
     public float targetLead { get; private set; } = initialTargetLead;
     public float tickRateCheck { get; private set; }
 
+    // Shown on screen so a video can show when a key is pressed.
+    public Inputs lastLocalInputs { get; private set; }
+
+    // Demo mode -interpolation: every server state, kept to draw remote players in the past.
+    private readonly ServerState[] interpolationBuffer = new ServerState[NetConfig.BufferSize];
+
     // Automated tests: -bot <seed> drives the player, -duration <s> quits after a while.
     private BotInput bot;
     private float quitAtTime = -1f;
 
     private class Counters {
         public int ticks, states, corrections, localCorrections, rewoundTicks, hardResyncs;
+        public int localJumps, remoteJumps, snaps;
         public float maxError, maxLocalError, maxVisualError, maxAngleError;
 
         public void add(Counters other) {
             ticks += other.ticks; states += other.states; corrections += other.corrections;
             localCorrections += other.localCorrections; rewoundTicks += other.rewoundTicks;
             hardResyncs += other.hardResyncs;
+            localJumps += other.localJumps; remoteJumps += other.remoteJumps;
+            snaps += other.snaps;
             maxError = Mathf.Max(maxError, other.maxError);
             maxLocalError = Mathf.Max(maxLocalError, other.maxLocalError);
             maxVisualError = Mathf.Max(maxVisualError, other.maxVisualError);
@@ -115,7 +126,9 @@ public class Client : MonoBehaviour {
     }
 
     void Start() {
-        if (NetConfig.HasArg("-bot")) bot = new BotInput(NetConfig.GetInt("-bot", 1));
+        if (NetConfig.HasArg("-bot") || NetConfig.HasArg("-botpattern")) {
+            bot = new BotInput(NetConfig.GetInt("-bot", 1), NetConfig.HasArg("-botpattern"));
+        }
         float duration = NetConfig.GetFloat("-duration", -1f);
         if (duration > 0f) quitAtTime = Time.realtimeSinceStartup + duration;
 
@@ -177,12 +190,18 @@ public class Client : MonoBehaviour {
         Player me = players[id];
 
         Inputs inputs = bot != null ? bot.Next(tick, me.rb.position) : Inputs.FromKeyboard(tick);
+        lastLocalInputs = inputs;
         inputBuffer[index] = inputs;
         stateBuffer[index] = new StatePayload(tick, players);
         inputSendTime[index] = Time.realtimeSinceStartup;
 
         sendInputs(tick);
-        simulateTick(tick);
+        // Demo -noprediction: nothing is simulated here; the cube only moves when a
+        // server state arrives (Gambetta part I, the "dumb client").
+        if (!NetConfig.NoPrediction) {
+            if (NetConfig.Interpolation) placeInterpolatedRemotes();
+            simulateTick(tick);
+        }
 
         currentTick = tick + 1;
         second.ticks++;
@@ -191,9 +210,41 @@ public class Client : MonoBehaviour {
     void simulateTick(uint tick) {
         foreach (var player in players.Values) {
             if (player.rb == null) continue;
+            if (player.id != id && NetConfig.Interpolation) continue; // placed from the past instead
             player.playerController.movePlayer(player.id == id ? inputFor(tick) : player.lastInputs);
         }
+        foreach (var player in players.Values) player.visual?.BeforeTick();
         InstanciateSceneController.Instance.clientPhysicsScene.Simulate(NetConfig.TickInterval);
+    }
+
+    // Demo -interpolation: remote players are drawn where the server had them
+    // InterpolationDelayTicks ago, blending the two states around that tick
+    // (Gambetta part III). They are kinematic, so our cube collides with the past.
+    void placeInterpolatedRemotes() {
+        if (!hasReceivedState) return;
+        uint renderTick = newestReceivedStateTick > NetConfig.InterpolationDelayTicks
+            ? newestReceivedStateTick - NetConfig.InterpolationDelayTicks : 0;
+
+        ServerState before = null, after = null;
+        for (uint t = renderTick; t + 30 > renderTick && t > 0 && before == null; t--) before = stateAt(t);
+        for (uint t = renderTick; t < renderTick + 30 && after == null; t++) after = stateAt(t);
+        if (before == null && after == null) return;
+        if (before == null) before = after;
+        if (after == null) after = before;
+        float blend = after.tick == before.tick ? 0f : (renderTick - before.tick) / (float)(after.tick - before.tick);
+
+        foreach (var player in players.Values) {
+            if (player.id == id || player.rb == null) continue;
+            PlayerState a = before.find(player.id), b = after.find(player.id);
+            if (a == null || b == null) continue;
+            player.rb.MovePosition(Vector3.Lerp(a.position, b.position, blend));
+            player.rb.MoveRotation(Quaternion.Slerp(a.rotation, b.rotation, blend));
+        }
+    }
+
+    ServerState stateAt(uint tick) {
+        ServerState state = interpolationBuffer[tick % NetConfig.BufferSize];
+        return state != null && state.tick == tick ? state : null;
     }
 
     Inputs inputFor(uint tick) {
@@ -243,6 +294,7 @@ public class Client : MonoBehaviour {
             if (state.tick > newestReceivedStateTick) newestReceivedStateTick = state.tick;
         }
 
+        if (NetConfig.Interpolation) interpolationBuffer[state.tick % NetConfig.BufferSize] = state;
         if (pendingState == null || state.tick > pendingState.tick) pendingState = state;
     }
 
@@ -268,13 +320,23 @@ public class Client : MonoBehaviour {
         // Not simulated by the server yet.
         if (state.find(id) == null) return;
 
+        if (NetConfig.NoPrediction) {
+            applyServerState(state);
+            foreach (var player in players.Values) player.visual?.ResetInterpolation();
+            return;
+        }
+
         if (state.tick > currentTick) {
             // Server is ahead of our prediction: take its state and continue from there.
             applyServerState(state);
+            foreach (var player in players.Values) player.visual?.ResetInterpolation();
             currentTick = state.tick;
             second.hardResyncs++;
             return;
         }
+
+        // Demo -noreconciliation: keep predicting and never look at the server again.
+        if (NetConfig.NoReconciliation) return;
 
         reconcile(state);
     }
@@ -345,6 +407,7 @@ public class Client : MonoBehaviour {
         if (!mispredicted) {
             foreach (var serverPlayer in state.players) {
                 if (!players.ContainsKey(serverPlayer.id)) continue;
+                if (NetConfig.Interpolation && serverPlayer.id != id) continue; // not predicted
                 if (!predicted.playerstates.TryGetValue(serverPlayer.id, out PlayerState mine)) {
                     mispredicted = true;
                     continue;
@@ -387,6 +450,7 @@ public class Client : MonoBehaviour {
     void applyServerState(ServerState state) {
         foreach (var serverPlayer in state.players) {
             if (!players.TryGetValue(serverPlayer.id, out Player player) || player.rb == null) continue;
+            if (NetConfig.Interpolation && isReady && serverPlayer.id != id) continue; // drawn from the past
             player.rb.position = serverPlayer.position;
             player.rb.rotation = serverPlayer.rotation;
             player.rb.velocity = serverPlayer.velocity;
@@ -462,7 +526,7 @@ public class Client : MonoBehaviour {
         me.rb.rotation = rotation;
         me.rb.isKinematic = false;
         me.playerController = playerGO.GetComponent<PlayerController>();
-        me.visual = VisualSmoother.Create(me.rb, Color.blue);
+        me.visual = VisualSmoother.Create(me.rb, Color.blue, () => renderAlpha);
         this.isReady = true;
 
         Debug.Log("[CLIENT] spawned at tick " + this.currentTick + " (server tick " + serverTick + ", rtt " + NetConfig.F(rttMs, "F0") + " ms)");
@@ -485,9 +549,9 @@ public class Client : MonoBehaviour {
         enemyPlayer.rb = playerGO.GetComponent<Rigidbody>();
         enemyPlayer.rb.position = position;
         enemyPlayer.rb.rotation = rotation;
-        enemyPlayer.rb.isKinematic = false;
+        enemyPlayer.rb.isKinematic = NetConfig.Interpolation;
         enemyPlayer.playerController = playerGO.GetComponent<PlayerController>();
-        enemyPlayer.visual = VisualSmoother.Create(enemyPlayer.rb, Color.gray);
+        enemyPlayer.visual = VisualSmoother.Create(enemyPlayer.rb, Color.gray, () => renderAlpha);
 
         this.players.Add(enemyId, enemyPlayer);
         Debug.Log("[CLIENT] enemy " + enemyId + " (" + enemyName + ") joined");
@@ -520,7 +584,12 @@ public class Client : MonoBehaviour {
         if (elapsed < 1f) return;
 
         foreach (var player in players.Values) {
-            if (player.visual != null) second.maxVisualError = Mathf.Max(second.maxVisualError, player.visual.currentError);
+            if (player.visual == null) continue;
+            second.maxVisualError = Mathf.Max(second.maxVisualError, player.visual.currentError);
+            if (player.id == id) second.localJumps += player.visual.jumps;
+            else second.remoteJumps += player.visual.jumps;
+            second.snaps += player.visual.snaps;
+            player.visual.jumps = player.visual.snaps = 0;
         }
 
         tickRateCheck = second.ticks / elapsed;
@@ -533,6 +602,8 @@ public class Client : MonoBehaviour {
                       " rewound=" + second.rewoundTicks + " maxErr=" + NetConfig.F(second.maxError, "F3") +
                       " maxLocalErr=" + NetConfig.F(second.maxLocalError, "F3") +
                       " visErr=" + NetConfig.F(second.maxVisualError, "F3") + " maxAngle=" + NetConfig.F(second.maxAngleError, "F1") +
+                      " jumps=" + second.localJumps + " remoteJumps=" + second.remoteJumps +
+                      " fps=" + NetConfig.F(1f / Time.smoothDeltaTime, "F0") +
                       " resync=" + second.hardResyncs +
                       " players=" + players.Count);
             total.add(second);
@@ -567,7 +638,9 @@ public class Client : MonoBehaviour {
         Debug.Log("[SUMMARY] role=client id=" + id + " ticks=" + total.ticks + " corr=" + total.corrections +
                   " localCorr=" + total.localCorrections + " rewound=" + total.rewoundTicks +
                   " maxErr=" + NetConfig.F(total.maxError, "F3") + " maxLocalErr=" + NetConfig.F(total.maxLocalError, "F3") +
-                  " visErr=" + NetConfig.F(total.maxVisualError, "F3") + " resync=" + total.hardResyncs);
+                  " visErr=" + NetConfig.F(total.maxVisualError, "F3") + " resync=" + total.hardResyncs +
+                  " jumps=" + total.localJumps + " remoteJumps=" + total.remoteJumps +
+                  " snaps=" + total.snaps);
         disconnect();
     }
 }

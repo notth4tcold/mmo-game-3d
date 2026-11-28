@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using UnityEngine;
 
 public class ServerPlayer {
@@ -10,6 +10,7 @@ public class ServerPlayer {
 
     public Rigidbody rb { get; set; }
     public PlayerController playerController { get; set; }
+    public VisualSmoother visual { get; set; }
     public int spawnSlot { get; set; } = -1;
 
     // Body exists in the server scene (kinematic until active).
@@ -74,6 +75,16 @@ public class ServerPlayer {
         missingInputs++;
         lastAppliedInput = lastAppliedInput.WithTick(tick);
         return lastAppliedInput;
+    }
+
+    // The most recent input this player sent, which may still be queued for a later
+    // tick. Other clients predict this player with it: it is newer than the last
+    // applied input by the player's input lead (40-80 ms), so they guess less.
+    public Inputs newestInput {
+        get {
+            Inputs inputs = inputBuffer[lastInputTickReceived % NetConfig.BufferSize];
+            return inputs != null && inputs.tick == lastInputTickReceived ? inputs : lastAppliedInput;
+        }
     }
 
     // Inputs queued ahead of the server: ticks serverTick .. lastInputTickReceived.

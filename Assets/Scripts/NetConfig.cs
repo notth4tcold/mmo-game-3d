@@ -31,6 +31,27 @@ public static class NetConfig {
 
     public static int Port => GetInt("-port", DefaultPort);
 
+    // Demonstration modes (command line only) that switch a technique OFF so its
+    // effect can be seen. The normal game uses none of them.
+    //   -noprediction      draw only what the server sends; input shows up after a round trip
+    //   -noreconciliation  predict but never correct; client and server drift apart
+    //   -interpolation     draw other players in the past (entity interpolation)
+    public static readonly bool NoPrediction = HasArg("-noprediction");
+    public static readonly bool NoReconciliation = HasArg("-noreconciliation");
+    public static readonly bool Interpolation = HasArg("-interpolation");
+
+    // Entity interpolation renders remote players this far behind the newest server state.
+    public const int InterpolationDelayTicks = 12; // 100 ms
+
+    public static string DemoModeName {
+        get {
+            if (NoPrediction) return "SEM PREDICTION";
+            if (NoReconciliation) return "SEM RECONCILIATION";
+            if (Interpolation) return "COM ENTITY INTERPOLATION";
+            return null;
+        }
+    }
+
     public static bool HasArg(string name) {
         foreach (string arg in Environment.GetCommandLineArgs()) {
             if (arg == name) return true;

@@ -42,7 +42,7 @@ Unity: **2022.3.29f1**
 
 Para fazer os dois no mesmo PC, clique em **Server** e depois em **Client**.
 
-**Controles:** setas ou WASD para andar e **espaço segurado para levitar** (sobe até uns 2,5 m e flutua).
+**Controles:** WASD para andar e **espaço segurado para levitar** (sobe até uns 2,5 m e flutua).
 
 Cliente e servidor precisam ser do **mesmo build**. Se a física for diferente, o cliente vai ser corrigido o tempo todo.
 
@@ -176,8 +176,15 @@ Seguindo o Rocket League, os outros jogadores também são **previstos**, repeti
 
 📍 `Client.cs`: `lastInputs` em `simulateTick()`
 
-### 8. Suavização visual
-Uma correção move o corpo físico na hora, mas o cubo que você **vê** é outro objeto, que só segue o corpo físico. Ele guarda a diferença e a desfaz em alguns quadros, então você não vê o "teleporte". Diferenças grandes (mais de 2 m) teleportam mesmo.
+### 8. O que você vê não é o corpo físico
+O cubo que aparece na tela é outro objeto, que só segue o corpo físico. Ele faz duas coisas:
+
+- **Interpola entre ticks.** A física anda a 120 Hz e a tela no ritmo que der (60, 47, 144 fps...). Sem isso, um quadro mostra 1 tick de movimento e o seguinte mostra 3, e o cubo treme. O cubo é desenhado entre o tick anterior e o atual, na proporção do tempo que já passou (o último passo do "Fix Your Timestep" do Gaffer).
+- **Suaviza as correções.** Uma correção move o corpo físico na hora, mas o cubo desenhado fica onde estava e desliza até a posição certa, rápido no começo e nunca acima de 4 m/s, para não parecer um pulo. Só diferenças maiores que 4 m teleportam.
+
+Os outros jogadores são previstos com a tecla **mais nova** que o servidor recebeu deles, mesmo que ainda esteja na fila para um tick futuro. Isso adianta a informação em 40 a 80 ms e reduz os erros quando alguém muda de direção.
+
+Medido a 50 fps com 4 jogadores: na rede normal, os pulos dos outros jogadores caíram de ~3,6 para ~0,3–1 por segundo e os teleportes de ~1 por segundo para quase zero.
 
 📍 `VisualSmoother.cs`
 
@@ -267,7 +274,25 @@ python3 Tools/nettest/screenshots.py
 
 O jogo abre numa tela invisível (Xvfb), então nada aparece no seu desktop. Ele usa a placa de vídeo via Vulkan, para os números da tela serem reais.
 
-Opções de linha de comando do jogo: `-server`, `-client`, `-ip <ip>`, `-port <porta>`, `-bot <número>`, `-duration <segundos>`.
+Opções de linha de comando do jogo: `-server`, `-client`, `-ip <ip>`, `-port <porta>`, `-bot <número>`, `-duration <segundos>`, `-fps <n>`.
+
+### Modos de demonstração
+
+Cada modo **desliga** uma técnica para você ver o que ela faz. O jogo normal não usa nenhum. Rode servidor e cliente no mesmo PC (`-server -client`) para ver os cubos vermelhos do servidor junto com os do cliente:
+
+```bash
+./mmo.x86_64 -server -client -noprediction
+```
+
+| Opção | O que mostra |
+|---|---|
+| `-noprediction` | O cliente só desenha o que o servidor manda: a tecla acende e o cubo demora uma ida e volta |
+| `-noreconciliation` | O cliente prevê mas nunca corrige: cliente e servidor vão se separando |
+| `-interpolation` | Os outros jogadores aparecem 100 ms no passado e você bate no "fantasma" |
+| `-botpattern` | Um robô aperta uma sequência fixa e lenta de teclas, fácil de acompanhar |
+| `-videocam` | Câmera alta vendo a arena toda, sem o menu |
+
+As teclas apertadas aparecem no canto inferior esquerdo, para comparar o momento da tecla com o movimento do cubo. Use o modo junto com lag de verdade (ou com o `tc netem` do script de testes) para o efeito aparecer.
 
 ---
 

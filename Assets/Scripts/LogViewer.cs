@@ -54,6 +54,8 @@ public class LogViewer : MonoBehaviour {
 
         if (!Client.instance || !Client.instance.isReady || Client.instance.tcp == null || Client.instance.udp == null) return;
 
+        drawDemoOverlay();
+
         style.normal.textColor = Color.green;
         GUILayout.BeginArea(new Rect(Screen.width - 300, 0, 300, 300));
 
@@ -76,5 +78,47 @@ public class LogViewer : MonoBehaviour {
         GUILayout.Label("Tick Rate: " + Client.instance.tickRateCheck.ToString("F2") + "/s", style);
 
         GUILayout.EndArea();
+    }
+
+    // Demo mode title and the keys being held, to compare a key press with the cube's motion.
+    void drawDemoOverlay() {
+        string mode = NetConfig.DemoModeName;
+        if (mode != null) {
+            var title = new GUIStyle { fontSize = 34, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            title.normal.textColor = Color.white;
+            var shadow = new GUIStyle(title);
+            shadow.normal.textColor = Color.black;
+            var rect = new Rect(0, Screen.height - 70, Screen.width, 50);
+            GUI.Label(new Rect(rect.x + 2, rect.y + 2, rect.width, rect.height), mode, shadow);
+            GUI.Label(rect, mode, title);
+        }
+
+        Inputs keys = Client.instance.lastLocalInputs;
+        if (keys == null) return;
+        drawKey(new Rect(70, Screen.height - 140, 50, 50), "W", keys.up);
+        drawKey(new Rect(15, Screen.height - 85, 50, 50), "A", keys.left);
+        drawKey(new Rect(70, Screen.height - 85, 50, 50), "S", keys.down);
+        drawKey(new Rect(125, Screen.height - 85, 50, 50), "D", keys.right);
+        drawKey(new Rect(185, Screen.height - 85, 110, 50), "ESPAÇO", keys.jump);
+    }
+
+    static Texture2D keyOn, keyOff;
+
+    static void drawKey(Rect rect, string label, bool pressed) {
+        if (keyOn == null) {
+            keyOn = solid(new Color(1f, 0.85f, 0.1f, 0.95f));
+            keyOff = solid(new Color(0f, 0f, 0f, 0.35f));
+        }
+        GUI.DrawTexture(rect, pressed ? keyOn : keyOff);
+        var style = new GUIStyle { fontSize = 20, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+        style.normal.textColor = pressed ? Color.black : Color.white;
+        GUI.Label(rect, label, style);
+    }
+
+    static Texture2D solid(Color color) {
+        var texture = new Texture2D(1, 1);
+        texture.SetPixel(0, 0, color);
+        texture.Apply();
+        return texture;
     }
 }

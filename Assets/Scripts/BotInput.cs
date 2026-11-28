@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 
 // Scripted inputs for automated tests (-bot <seed>). Holds a direction for a random
 // stretch of ticks, often heading for the arena centre so bots collide with each other.

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Net;
@@ -78,6 +78,7 @@ public class Server : MonoBehaviour {
             player.playerController.movePlayer(player.takeInput(tick));
         }
 
+        foreach (var player in players.Values) player.visual?.BeforeTick();
         InstanciateSceneController.Instance.serverPhysicsScene.Simulate(NetConfig.TickInterval);
         currentTick = tick + 1;
         ticksSinceMetrics++;
@@ -108,7 +109,7 @@ public class Server : MonoBehaviour {
 
         packet.Write(activePlayers.Count);
         foreach (var player in activePlayers) {
-            var state = new PlayerState(player.id, player.rb) { inputBits = player.lastAppliedInput.ToBits() };
+            var state = new PlayerState(player.id, player.rb) { inputBits = player.newestInput.ToBits() };
             packet.Write(state);
         }
 
@@ -223,6 +224,8 @@ public class Server : MonoBehaviour {
         player.rb.rotation = rotation;
         player.rb.isKinematic = true;
         player.playerController = go.GetComponent<PlayerController>();
+        // The red cubes are drawn between ticks too, so the server view does not stutter.
+        player.visual = VisualSmoother.Create(player.rb, Color.red, () => timer / NetConfig.TickInterval);
         player.spawned = true;
 
         // The client picks its starting tick from this tick plus the round trip.

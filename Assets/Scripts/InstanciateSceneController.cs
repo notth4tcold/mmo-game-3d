@@ -1,4 +1,4 @@
-using UnityEngine.SceneManagement;
+﻿using UnityEngine.SceneManagement;
 using UnityEngine;
 
 public class InstanciateSceneController : MonoBehaviour {
@@ -15,7 +15,7 @@ public class InstanciateSceneController : MonoBehaviour {
 
     private void Awake() {
         QualitySettings.vSyncCount = 0;
-        Application.targetFrameRate = 120;
+        Application.targetFrameRate = NetConfig.GetInt("-fps", 120);
 
         if (Instance != null && Instance != this) {
             Destroy(this.gameObject);
@@ -28,6 +28,7 @@ public class InstanciateSceneController : MonoBehaviour {
     // Headless runs pick their role from the command line instead of the buttons:
     //   -server [-port N]
     //   -client [-ip A.B.C.D] [-port N] [-bot SEED] [-duration SECONDS]
+    //   -fps N caps the frame rate (default 120), to test how the game looks on slower machines
     void Start() {
         if (Application.isBatchMode) Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
 

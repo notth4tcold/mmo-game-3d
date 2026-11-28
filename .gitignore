@@ -64,6 +64,3 @@ Thumbs.db.meta
 
 # Python
 __pycache__/
-
-# Video production (narration, animations, recording); outputs live in Builds/video
-Tools/video/

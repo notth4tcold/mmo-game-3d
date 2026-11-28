@@ -1,4 +1,4 @@
-using UnityEngine.SceneManagement;
+﻿using UnityEngine.SceneManagement;
 using UnityEngine;
 
 public class InstanciateSceneController : MonoBehaviour {
@@ -34,17 +34,6 @@ public class InstanciateSceneController : MonoBehaviour {
 
         if (NetConfig.HasArg("-server")) OnServerInstance();
         if (NetConfig.HasArg("-client")) OnClientInstance();
-        if (NetConfig.HasArg("-videocam")) setUpVideoCamera();
-    }
-
-    // Recording only (Tools/video): a high camera that sees the whole arena, no menu.
-    void setUpVideoCamera() {
-        var camera = Camera.main;
-        if (camera != null) {
-            camera.transform.position = new Vector3(0f, 6f, -8.5f);
-            camera.transform.LookAt(new Vector3(0f, -4.5f, 0.5f));
-        }
-        foreach (var canvas in FindObjectsOfType<Canvas>()) canvas.enabled = false;
     }
 
     public void OnServerInstance() {

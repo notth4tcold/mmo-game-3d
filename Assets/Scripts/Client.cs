@@ -83,7 +83,7 @@ public class Client : MonoBehaviour {
     public float targetLead { get; private set; } = initialTargetLead;
     public float tickRateCheck { get; private set; }
 
-    // Shown on screen so a video can show when a key is pressed.
+    // Shown on screen, to compare when a key is pressed with when the cube moves.
     public Inputs lastLocalInputs { get; private set; }
 
     // Demo mode -interpolation: every server state, kept to draw remote players in the past.
@@ -126,9 +126,7 @@ public class Client : MonoBehaviour {
     }
 
     void Start() {
-        if (NetConfig.HasArg("-bot") || NetConfig.HasArg("-botpattern")) {
-            bot = new BotInput(NetConfig.GetInt("-bot", 1), NetConfig.HasArg("-botpattern"));
-        }
+        if (NetConfig.HasArg("-bot")) bot = new BotInput(NetConfig.GetInt("-bot", 1));
         float duration = NetConfig.GetFloat("-duration", -1f);
         if (duration > 0f) quitAtTime = Time.realtimeSinceStartup + duration;
 

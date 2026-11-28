@@ -80,7 +80,7 @@ public class LogViewer : MonoBehaviour {
         GUILayout.EndArea();
     }
 
-    // Demo mode title and the keys being held, so a recording shows when input happens.
+    // Demo mode title and the keys being held, to compare a key press with the cube's motion.
     void drawDemoOverlay() {
         string mode = NetConfig.DemoModeName;
         if (mode != null) {

@@ -289,8 +289,6 @@ Cada modo **desliga** uma técnica para você ver o que ela faz. O jogo normal n
 | `-noprediction` | O cliente só desenha o que o servidor manda: a tecla acende e o cubo demora uma ida e volta |
 | `-noreconciliation` | O cliente prevê mas nunca corrige: cliente e servidor vão se separando |
 | `-interpolation` | Os outros jogadores aparecem 100 ms no passado e você bate no "fantasma" |
-| `-botpattern` | Um robô aperta uma sequência fixa e lenta de teclas, fácil de acompanhar |
-| `-videocam` | Câmera alta vendo a arena toda, sem o menu |
 
 As teclas apertadas aparecem no canto inferior esquerdo, para comparar o momento da tecla com o movimento do cubo. Use o modo junto com lag de verdade (ou com o `tc netem` do script de testes) para o efeito aparecer.
 

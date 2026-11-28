@@ -42,9 +42,10 @@ public class TcpServerController {
             receiveData.Reset(handleData(data));
 
             stream.BeginRead(recieveBuffer, 0, dataBufferSize, receiveCallback, null);
+        } catch (System.ObjectDisposedException) {
+            // Socket closed by disconnect().
         } catch (System.Exception e) {
-            Debug.Log(e);
-            Debug.Log("Disconnecting client tcp...");
+            Debug.Log("Disconnecting client tcp... " + e.Message);
             Server.instance.disconnectPlayer(id);
         }
     }
@@ -65,8 +66,13 @@ public class TcpServerController {
 
             string method = packet.ReadString();
 
-            MethodInfo theMethod = Server.instance.GetType().GetMethod(method);
-            theMethod.Invoke(Server.instance, new object[] { packet });
+            // Socket thread: hand the message to the main thread, which owns game state.
+            ThreadManager.ExecuteOnMainThread(() => {
+                if (Server.instance == null) return;
+                MethodInfo theMethod = Server.instance.GetType().GetMethod(method);
+                if (theMethod == null) { Debug.LogWarning("Unknown tcp message " + method); return; }
+                theMethod.Invoke(Server.instance, new object[] { packet });
+            });
 
             packetLenght = 0;
 
@@ -89,7 +95,7 @@ public class TcpServerController {
     }
 
     public void disconnect() {
-        socket.Close();
+        socket?.Close();
         stream = null;
         receiveData = null;
         recieveBuffer = null;

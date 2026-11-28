@@ -2,9 +2,6 @@
 using System.Net.Sockets;
 using System;
 using System.Reflection;
-using System.Net.NetworkInformation;
-using System.Collections.Generic;
-using System.Linq;
 
 public class TcpClientController {
     private int dataBufferSize = 4096;
@@ -33,7 +30,6 @@ public class TcpClientController {
     public int packetsReceived { get; private set; }
     private DateTime lastCheck;
 
-    private List<long> pingTimes = new List<long>();
 
     public TcpClientController(TcpClient socket, string ip, int port) {
         this.socket = socket;
@@ -68,6 +64,7 @@ public class TcpClientController {
                 socket.BeginConnect(ip, port, new AsyncCallback(connectCallback), socket);
             } else {
                 Debug.Log("Can't connect to server.");
+                ThreadManager.ExecuteOnMainThread(() => Client.instance?.disconnect());
             }
         }
     }
@@ -77,8 +74,8 @@ public class TcpClientController {
             int byteLenght = stream.EndRead(result);
 
             if (byteLenght <= 0) {
-                Debug.Log("Disconnecting client tcp... \n DATA LENGHT < 4");
-                Client.instance.disconnect();
+                Debug.Log("Server closed the tcp connection.");
+                ThreadManager.ExecuteOnMainThread(() => Client.instance?.disconnect());
                 return;
             }
 
@@ -87,10 +84,11 @@ public class TcpClientController {
             receiveData.Reset(handleData(data));
 
             stream.BeginRead(recieveBuffer, 0, dataBufferSize, receiveCallback, null);
+        } catch (ObjectDisposedException) {
+            // Socket closed by disconnect().
         } catch (System.Exception e) {
-            Debug.Log(e);
-            Debug.Log("Disconnecting client tcp...");
-            Client.instance.disconnect();
+            Debug.Log("Disconnecting client tcp... " + e.Message);
+            ThreadManager.ExecuteOnMainThread(() => Client.instance?.disconnect());
         }
     }
 
@@ -113,8 +111,13 @@ public class TcpClientController {
 
             string method = packet.ReadString();
 
-            MethodInfo theMethod = Client.instance.GetType().GetMethod(method);
-            theMethod.Invoke(Client.instance, new object[] { packet });
+            // Socket thread: hand the message to the main thread, which owns game state.
+            ThreadManager.ExecuteOnMainThread(() => {
+                if (Client.instance == null) return;
+                MethodInfo theMethod = Client.instance.GetType().GetMethod(method);
+                if (theMethod == null) { Debug.LogWarning("Unknown tcp message " + method); return; }
+                theMethod.Invoke(Client.instance, new object[] { packet });
+            });
 
             packetLenght = 0;
 
@@ -144,28 +147,6 @@ public class TcpClientController {
         }
     }
 
-    public long getPing() {
-        using (System.Net.NetworkInformation.Ping ping = new System.Net.NetworkInformation.Ping()) {
-            PingReply reply = ping.Send(ip);
-            if (reply.Status == IPStatus.Success) {
-                pingTimes.Add(reply.RoundtripTime);
-                return reply.RoundtripTime;
-            } else {
-                Debug.Log("Ping falhou: " + reply.Status);
-                return -1;
-            }
-        }
-    }
-
-    public double getJitter() {
-        if (pingTimes.Count < 2) return 0;
-        List<long> deltas = new List<long>();
-        for (int i = 1; i < pingTimes.Count; i++) {
-            deltas.Add(Math.Abs(pingTimes[i] - pingTimes[i - 1]));
-        }
-        return deltas.Average();
-    }
-
     public void updateThroughput() {
         var now = DateTime.Now;
         var timeDiff = (now - lastCheck).TotalSeconds;
@@ -185,7 +166,7 @@ public class TcpClientController {
     }
 
     public void disconnect() {
-        socket.Close();
+        socket?.Close();
         stream = null;
         receiveData = null;
         recieveBuffer = null;

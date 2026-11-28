@@ -1,33 +1,43 @@
 using System.Collections.Generic;
-using System.Collections;
-using UnityEngine;
+using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using UnityEngine;
 
+// Authoritative server. Every tick N it applies each player's input for tick N,
+// steps physics once and broadcasts the resulting state as "state at the start of
+// tick N + 1", plus, per client, the highest input tick it has received (the ack).
+// All game state is touched on the main thread only; sockets hand messages over
+// through ThreadManager.
 public class Server : MonoBehaviour {
     public static Server instance;
     public GameObject playerPrefab;
 
     private TcpListener tcpListener;
     private UdpServerController udpListener;
-    private int totalPlayers = 0;
-    private int maxPlayers = 50;
-    private int port = 8888;
+    private int port;
+    private int nextPlayerId = 1;
 
-    private uint currentTick;
-
+    public uint currentTick { get; private set; }
     public Dictionary<string, ServerPlayer> players = new Dictionary<string, ServerPlayer>();
 
     private float timer;
-    private float timeBetweenTicks;
-    private const float tickRate = 120f;
-    private float latency = 0.0f;
-    private float packetLossChance = 0.0f;
 
-    private const int ticksUntilSpawn = 10;// 0ms == 10 80ms == 30
-    private float timeToSpawn = ticksUntilSpawn / tickRate;
-    private float inputBufferIsLow = 4;
-    private float inputBufferIsHigh = 15;
+    // Spread out so players never spawn inside each other. The floor is at y = -5.
+    private static readonly Vector3[] spawnPoints = {
+        new Vector3(-3f, -4.5f, -3f), new Vector3(3f, -4.5f, 3f),
+        new Vector3(-3f, -4.5f, 3f), new Vector3(3f, -4.5f, -3f),
+        new Vector3(0f, -4.5f, -3f), new Vector3(0f, -4.5f, 3f),
+        new Vector3(-3f, -4.5f, 0f), new Vector3(3f, -4.5f, 0f),
+    };
+    private readonly bool[] spawnPointUsed = new bool[spawnPoints.Length];
+    private int maxPlayers => spawnPoints.Length;
+
+    private float metricsStartTime;
+    private float lastMetricsTime;
+    private int ticksSinceMetrics;
+    private int stackedTicks;
 
     private void Awake() {
         if (instance != null && instance != this) {
@@ -39,59 +49,86 @@ public class Server : MonoBehaviour {
     }
 
     void Start() {
-        this.timeBetweenTicks = 1f / tickRate;
+        port = NetConfig.Port;
         startServer();
+        metricsStartTime = lastMetricsTime = Time.realtimeSinceStartup;
     }
 
     void Update() {
-        this.timer += Time.deltaTime;
+        ThreadManager.UpdateMain();
 
-        while (this.timer >= this.timeBetweenTicks) {
-            this.timer -= timeBetweenTicks;
-            this.currentTick++;
-            handleTick(this.timeBetweenTicks);
+        // Fix Your Timestep: accumulate real time, consume it in fixed ticks.
+        timer = Mathf.Min(timer + Time.deltaTime, NetConfig.MaxFrameTime);
+        while (timer >= NetConfig.TickInterval) {
+            timer -= NetConfig.TickInterval;
+            handleTick();
         }
+
+        logMetrics();
     }
 
-    void handleTick(float tickTime) {
-        foreach (var player in this.players.Values) {
-            if (!player.isReady || player.getInputsSize() <= 0) continue;
-            Inputs inputs = player.getNextInputs(currentTick);
+    void handleTick() {
+        uint tick = currentTick;
 
-            if (inputs != null) {
-                player.playerController.movePlayer(inputs);
+        foreach (var player in players.Values) {
+            if (!player.spawned) continue;
+            if (!player.active && player.hasActivationTick && tick >= player.activationTick) activatePlayer(player);
+            if (!player.active) continue;
+
+            player.playerController.movePlayer(player.takeInput(tick));
+        }
+
+        InstanciateSceneController.Instance.serverPhysicsScene.Simulate(NetConfig.TickInterval);
+        currentTick = tick + 1;
+        ticksSinceMetrics++;
+
+        // Test metric: ticks a cube spends resting on top of another cube.
+        foreach (var top in players.Values) {
+            if (!top.active || Mathf.Abs(top.rb.velocity.y) > 0.5f) continue;
+            foreach (var bottom in players.Values) {
+                if (bottom == top || !bottom.active) continue;
+                Vector3 d = top.rb.position - bottom.rb.position;
+                if (d.y > 0.8f && d.y < 1.2f && Mathf.Abs(d.x) < 1f && Mathf.Abs(d.z) < 1f) {
+                    stackedTicks++;
+                    break;
+                }
             }
         }
 
-        InstanciateSceneController.Instance.serverPhysicsScene.Simulate(tickTime);
+        broadcastState();
+    }
 
-        StatePayload state = new StatePayload(this.currentTick);
-        foreach (ServerPlayer player in this.players.Values) {
-            if (!player.isReady) continue;
-            state.playerstates.Add(player.id, new PlayerState(player.id, player.rb));
-        }
+    void broadcastState() {
+        var activePlayers = players.Values.Where(p => p.active).ToList();
+        var spawnedPlayers = players.Values.Where(p => p.spawned && p.hasReceivedInput).ToList();
 
         Packet packet = new Packet();
         packet.Write("OnPlayerMovementState");
-        packet.Write(state.tick);
-        packet.Write(state.playerstates.Count);
-        foreach (PlayerState playerState in state.playerstates.Values) {
-            packet.Write(playerState);
+        packet.Write(currentTick);
+
+        packet.Write(activePlayers.Count);
+        foreach (var player in activePlayers) {
+            var state = new PlayerState(player.id, player.rb) { inputBits = player.lastAppliedInput.ToBits() };
+            packet.Write(state);
         }
 
-        foreach (PlayerState playerState in state.playerstates.Values) {
-            int inputBufferSize = players[playerState.id].getInputsSize();
-            packet.Write(playerState.id);
-            if (inputBufferSize <= inputBufferIsLow) {
-                packet.Write("inputBufferIsLow");
-            } else if (inputBufferSize >= inputBufferIsHigh) {
-                packet.Write("inputBufferIsHigh");
-            } else {
-                packet.Write("inputBufferIsOk");
-            }
+        // Acks, including players still waiting to activate, so they can sync their clock.
+        packet.Write(spawnedPlayers.Count);
+        foreach (var player in spawnedPlayers) {
+            packet.Write(player.id);
+            packet.Write(player.lastInputTickReceived);
         }
 
-        if (Random.value > this.packetLossChance) ThreadManager.ExecuteOnMainThread(() => { StartCoroutine(sendUdpDataToAll(packet)); });
+        sendUdpDataToAll(packet);
+    }
+
+    void activatePlayer(ServerPlayer player) {
+        player.active = true;
+        player.rb.isKinematic = false;
+        Debug.Log("[SERVER] player " + player.id + " active at tick " + currentTick);
+
+        // Everyone else spawns this player now; it joined the simulation.
+        sendTcpDataToAll(player.id, spawnEnemyPacket(player));
     }
 
     void startServer() {
@@ -102,228 +139,207 @@ public class Server : MonoBehaviour {
         this.tcpListener.Start();
         this.tcpListener.BeginAcceptTcpClient(new System.AsyncCallback(tcpConnectCallback), null);
 
-        Debug.Log("Server started!");
+        Debug.Log("Server started! port " + this.port);
     }
 
     private void tcpConnectCallback(System.IAsyncResult result) {
-        TcpClient socket = this.tcpListener.EndAcceptTcpClient(result);
+        TcpClient socket;
+        try {
+            socket = this.tcpListener.EndAcceptTcpClient(result);
+        } catch (System.ObjectDisposedException) {
+            return;
+        }
         this.tcpListener.BeginAcceptTcpClient(new System.AsyncCallback(tcpConnectCallback), null);
 
-        if (this.totalPlayers >= this.maxPlayers) {
+        ThreadManager.ExecuteOnMainThread(() => onTcpClientConnected(socket));
+    }
+
+    private void onTcpClientConnected(TcpClient socket) {
+        if (this.players.Count >= this.maxPlayers) {
             Debug.Log("Server is full.");
+            socket.Close();
             return;
         }
 
-        string newPlayerId = System.Guid.NewGuid().ToString();
+        // Short numeric ids: they are sent for every player in every state packet.
+        string newPlayerId = (this.nextPlayerId++).ToString(CultureInfo.InvariantCulture);
         ServerPlayer player = new ServerPlayer(newPlayerId);
-        TcpServerController tcp = new TcpServerController(socket, newPlayerId);
-
-        player.tcp = tcp;
-        tcp.connect();
-
+        player.tcp = new TcpServerController(socket, newPlayerId);
         this.players.Add(player.id, player);
-        sendConnectByTcp(player.id);
+        player.tcp.connect();
 
-        this.totalPlayers++;
-
-        Debug.Log("New player connected by tcp!");
-    }
-
-    private void sendConnectByTcp(string id) {
         Packet packet = new Packet();
         packet.Write("OnConnectByTcp");
-        packet.Write(id);
+        packet.Write(player.id);
+        sendTcpData(player.id, packet);
 
-        ThreadManager.ExecuteOnMainThread(() => {
-            StartCoroutine(sendTcpData(id, packet));
+        // Players already in the game.
+        foreach (var other in this.players.Values) {
+            if (other.active && other.id != player.id) sendTcpData(player.id, spawnEnemyPacket(other));
+        }
 
-            // SEND BACK ONLINE PLAYERS
-            foreach (var player in this.players.Values) {
-                if (player.isReady && player.id != id) {
-                    packet = new Packet();
-                    packet.Write("OnRequestSpawnEnemy");
-                    packet.Write(player.id);
-                    packet.Write(player.username);
-                    packet.Write(player.rb.position);
-                    packet.Write(player.rb.rotation);
-                    StartCoroutine(sendTcpData(id, packet));
-                }
-            }
-        });
+        Debug.Log("[SERVER] player " + player.id + " connected by tcp (" + this.players.Count + " connected)");
+    }
+
+    private Packet spawnEnemyPacket(ServerPlayer player) {
+        Packet packet = new Packet();
+        packet.Write("OnRequestSpawnEnemy");
+        packet.Write(player.id);
+        packet.Write(player.username ?? "");
+        packet.Write(player.rb.position);
+        packet.Write(player.rb.rotation);
+        return packet;
     }
 
     public void OnConnectByUdp(string id, Packet packet) {
-        Debug.Log("new connection UDP client: " + id);
-        Packet packetSend = new Packet();
-        packetSend.Write("OnConnectByUdp");
-        ThreadManager.ExecuteOnMainThread(() => { StartCoroutine(sendUdpData(id, packetSend)); });
+        Packet reply = new Packet();
+        reply.Write("OnConnectByUdp");
+        sendUdpData(id, reply);
     }
 
     public void OnRequestSpawnPlayer(Packet packet) {
         string id = packet.ReadString();
         string username = packet.ReadString();
+        float clientTime = packet.ReadFloat();
 
-        this.players[id].username = username;
+        if (!this.players.TryGetValue(id, out ServerPlayer player) || player.spawned) return;
+        player.username = username;
 
-        // Generate a random spawn position and rotation
-        Vector3 position = Vector3.zero;
+        int slot = System.Array.IndexOf(this.spawnPointUsed, false);
+        if (slot < 0) slot = 0;
+        this.spawnPointUsed[slot] = true;
+        player.spawnSlot = slot;
+
+        Vector3 position = spawnPoints[slot];
         Quaternion rotation = Quaternion.identity;
 
-        ThreadManager.ExecuteOnMainThread(() => {
-            var playerSimulatorGo = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
-            playerSimulatorGo.GetComponent<Renderer>().material.color = Color.red;
+        var go = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
+        go.name = "Server player " + id;
+        go.GetComponent<Renderer>().material.color = Color.red;
+        go.transform.SetPositionAndRotation(position, rotation);
 
-            playerSimulatorGo.transform.position = position;
-            playerSimulatorGo.GetComponent<Rigidbody>().position = position;
-            playerSimulatorGo.transform.rotation = rotation;
-            playerSimulatorGo.GetComponent<Rigidbody>().rotation = rotation;
+        player.rb = go.GetComponent<Rigidbody>();
+        player.rb.position = position;
+        player.rb.rotation = rotation;
+        player.rb.isKinematic = true;
+        player.playerController = go.GetComponent<PlayerController>();
+        player.spawned = true;
 
-            this.players[id].rb = playerSimulatorGo.GetComponent<Rigidbody>();
-            this.players[id].playerController = playerSimulatorGo.GetComponent<PlayerController>();
+        // The client picks its starting tick from this tick plus the round trip.
+        Packet reply = new Packet();
+        reply.Write("OnRequestSpawnPlayer");
+        reply.Write(position);
+        reply.Write(rotation);
+        reply.Write(this.currentTick);
+        reply.Write(clientTime);
+        sendTcpData(id, reply);
 
-            System.DateTime timeStamp = System.DateTime.Now;
-
-            Debug.Log("SERVER SPAWN TICK: " + this.currentTick);
-            StartCoroutine(spawnPlayerAfterTime(timeToSpawn, id));
-
-            packet = new Packet();
-            packet.Write("OnRequestSpawnPlayer");
-            packet.Write(this.players[id].rb.position);
-            packet.Write(this.players[id].rb.rotation);
-            packet.Write(ticksUntilSpawn);
-            packet.Write(this.currentTick);
-            StartCoroutine(sendTcpData(id, packet));
-        });
-    }
-
-    IEnumerator spawnPlayerAfterTime(float time, string id) {
-        yield return new WaitForSeconds(time);
-
-        this.players[id].rb.isKinematic = false;
-        this.players[id].isReady = true;
-
-        Debug.Log("PLAYER INPUTS WHEN START: " + this.players[id].getInputsSize());
-        Debug.Log("SERVER TICK: " + this.currentTick);
-
-        // SEND NEW PLAYER TO ALL
-        ThreadManager.ExecuteOnMainThread(() => {
-            Packet packet = new Packet();
-            packet.Write("OnRequestSpawnEnemy");
-            packet.Write(this.players[id].id);
-            packet.Write(this.players[id].username);
-            packet.Write(this.players[id].rb.position);
-            packet.Write(this.players[id].rb.rotation);
-            StartCoroutine(sendTcpDataToAll(id, packet));
-        });
+        Debug.Log("[SERVER] player " + id + " (" + username + ") spawned in slot " + slot + " at tick " + this.currentTick);
     }
 
     public void OnClientInput(string id, Packet packet) {
-        int totalInputs = packet.ReadInt();
+        if (!this.players.TryGetValue(id, out ServerPlayer player)) return;
 
-        for (int i = 0; i < totalInputs; i++) {
-            Inputs inputs = packet.ReadInputs();
-
-            if (inputs.tick > this.players[id].lastInputTickRecieved) {
-                this.players[id].lastInputTickRecieved = inputs.tick;
-                this.players[id].addInputs(inputs);
-            }
+        uint firstTick = packet.ReadUint();
+        int count = packet.ReadByte();
+        for (int i = 0; i < count; i++) {
+            player.receiveInput(Inputs.FromBits(firstTick + (uint)i, packet.ReadByte()), this.currentTick);
         }
     }
 
-    public void setEndPointUdp(string id, IPEndPoint endPoint) {
-        this.players[id].endPointUdp = endPoint;
+    public bool setEndPointUdp(string id, IPEndPoint endPoint) {
+        if (!this.players.TryGetValue(id, out ServerPlayer player)) return false;
+        player.endPointUdp = endPoint;
+        return true;
     }
 
-    IEnumerator sendTcpData(string id, Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
+    void sendTcpData(string id, Packet packet) {
+        if (!this.players.TryGetValue(id, out ServerPlayer player) || player.tcp == null) return;
         packet.WriteLength();
-        this.players[id].tcp.sendData(packet);
+        player.tcp.sendData(packet);
     }
 
-    IEnumerator sendTcpDataToAll(Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
+    void sendTcpDataToAll(string exceptClient, Packet packet) {
         packet.WriteLength();
         foreach (ServerPlayer player in this.players.Values) {
-            player.tcp.sendData(packet);
+            if (player.id != exceptClient && player.tcp != null) player.tcp.sendData(packet);
         }
     }
 
-    IEnumerator sendTcpDataToAll(string exceptClient, Packet packet) {
-        yield return new WaitForSeconds(this.latency);
+    void sendUdpData(string id, Packet packet) {
+        if (!this.players.TryGetValue(id, out ServerPlayer player) || player.endPointUdp == null) return;
+        packet.WriteLength();
+        this.udpListener.sendData(packet, player.endPointUdp);
+    }
 
+    void sendUdpDataToAll(Packet packet) {
         packet.WriteLength();
         foreach (ServerPlayer player in this.players.Values) {
-            if (player.id != exceptClient) {
-                player.tcp.sendData(packet);
-            }
+            if (player.endPointUdp != null) this.udpListener.sendData(packet, player.endPointUdp);
         }
     }
 
-    IEnumerator sendUdpData(string id, Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
-        packet.WriteLength();
-        if (this.players[id].endPointUdp != null) {
-            this.udpListener.sendData(packet, this.players[id].endPointUdp);
-        }
-    }
-
-    IEnumerator sendUdpDataToAll(Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
-        packet.WriteLength();
-        foreach (ServerPlayer player in this.players.Values) {
-            if (player.endPointUdp != null) {
-                this.udpListener.sendData(packet, player.endPointUdp);
-            }
-        }
-    }
-
-    IEnumerator sendUdpDataToAll(string exceptClient, Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
-        packet.WriteLength();
-        foreach (ServerPlayer player in this.players.Values) {
-            if (player.id != exceptClient) {
-                if (player.endPointUdp != null) {
-                    this.udpListener.sendData(packet, player.endPointUdp);
-                }
-            }
-        }
-    }
-
+    // May be called from a socket thread.
     public void disconnectPlayer(string id) {
+        ThreadManager.ExecuteOnMainThread(() => removePlayer(id));
+    }
 
-        ServerPlayer player = this.players[id];
-        if (player == null) return;
+    private void removePlayer(string id) {
+        if (!this.players.TryGetValue(id, out ServerPlayer player)) return;
 
         player.disconnect();
         this.players.Remove(id);
-
-        ThreadManager.ExecuteOnMainThread(() => {
-            Destroy(player.rb.gameObject);
-        });
+        if (player.spawnSlot >= 0) this.spawnPointUsed[player.spawnSlot] = false;
+        if (player.rb != null) Destroy(player.rb.gameObject);
 
         Packet packet = new Packet();
         packet.Write("OnDisconnectEnemy");
         packet.Write(id);
+        sendTcpDataToAll(id, packet);
 
-        ThreadManager.ExecuteOnMainThread(() => { StartCoroutine(sendTcpDataToAll(id, packet)); });
-
-        Debug.Log("Player [id: " + id + " name: " + player.username + "] has disconnect!");
+        Debug.Log("[SERVER] player " + id + " (" + player.username + ") disconnected (" + this.players.Count + " connected)");
     }
 
-    public void disconnectServer() {
-        this.udpListener = null;
+    void logMetrics() {
+        float now = Time.realtimeSinceStartup;
+        float elapsed = now - lastMetricsTime;
+        if (elapsed < 1f) return;
 
-        foreach (ServerPlayer player in this.players.Values) {
-            disconnectPlayer(player.id);
+        float t = now - metricsStartTime;
+        int contacts = 0;
+        foreach (var player in players.Values) {
+            if (player.playerController == null) continue;
+            contacts += player.playerController.playerContacts;
+            player.playerController.playerContacts = 0;
         }
+
+        Debug.Log("[METRIC] role=server t=" + NetConfig.F(t, "F1") + " tick=" + currentTick +
+                  " tps=" + NetConfig.F(ticksSinceMetrics / elapsed, "F1") + " players=" + players.Count +
+                  " active=" + players.Values.Count(p => p.active) + " contacts=" + (contacts / 2) +
+                  " stacked=" + stackedTicks);
+        stackedTicks = 0;
+
+        foreach (var player in players.Values) {
+            if (!player.spawned) continue;
+            Debug.Log("[METRIC] role=server-player t=" + NetConfig.F(t, "F1") + " id=" + player.id +
+                      " active=" + (player.active ? 1 : 0) + " ticks=" + player.ticksSimulated +
+                      " missing=" + player.missingInputs + " late=" + player.lateInputs +
+                      " buffered=" + player.bufferedInputs(currentTick));
+            player.ticksSimulated = 0;
+            player.missingInputs = 0;
+            player.lateInputs = 0;
+        }
+
+        ticksSinceMetrics = 0;
+        lastMetricsTime = now;
     }
 
     private void OnApplicationQuit() {
-        disconnectServer();
+        foreach (ServerPlayer player in this.players.Values.ToList()) {
+            player.disconnect();
+        }
+        this.players.Clear();
+        this.tcpListener?.Stop();
+        this.udpListener?.close();
     }
 }

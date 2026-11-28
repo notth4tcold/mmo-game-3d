@@ -26,9 +26,12 @@ public class UdpServerController {
             }
 
             handleData(data, clientEndPoint);
+        } catch (System.ObjectDisposedException) {
+            // Listener closed on shutdown.
         } catch (System.Exception e) {
-            Debug.Log(e);
-            Debug.Log("Err. receiving udp data!");
+            // A client that went away can make the next receive fail; keep listening.
+            Debug.Log("Err. receiving udp data! " + e.Message);
+            try { udpListener.BeginReceive(udpReceiveCallback, null); } catch (System.ObjectDisposedException) { }
         }
     }
 
@@ -39,10 +42,17 @@ public class UdpServerController {
         string method = packet.ReadString();
         string id = packet.ReadString();
 
-        Server.instance.setEndPointUdp(id, clientEndPoint);
+        // Socket thread: hand the message to the main thread, which owns game state.
+        ThreadManager.ExecuteOnMainThread(() => {
+            if (Server.instance == null || !Server.instance.setEndPointUdp(id, clientEndPoint)) return;
+            MethodInfo theMethod = Server.instance.GetType().GetMethod(method);
+            if (theMethod == null) { Debug.LogWarning("Unknown udp message " + method); return; }
+            theMethod.Invoke(Server.instance, new object[] { id, packet });
+        });
+    }
 
-        MethodInfo theMethod = Server.instance.GetType().GetMethod(method);
-        theMethod.Invoke(Server.instance, new object[] { id, packet });
+    public void close() {
+        udpListener.Close();
     }
 
     public void sendData(Packet packet, IPEndPoint endPoint) {

@@ -1,9 +1,7 @@
-﻿using System.Collections;
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 using System;
 using System.Text;
-using Unity.VisualScripting;
 
 public class Packet {
     private List<byte> buffer;
@@ -28,10 +26,6 @@ public class Packet {
 
     public void WriteLength() {
         buffer.InsertRange(0, BitConverter.GetBytes(buffer.Count));
-    }
-
-    public void InsertInt(int value) {
-        buffer.InsertRange(0, BitConverter.GetBytes(value));
     }
 
     public byte[] ToArray() {
@@ -65,23 +59,11 @@ public class Packet {
         buffer.AddRange(value);
     }
 
-    public void Write(short value) {
-        buffer.AddRange(BitConverter.GetBytes(value));
-    }
-
     public void Write(int value) {
         buffer.AddRange(BitConverter.GetBytes(value));
     }
 
-    public void Write(long value) {
-        buffer.AddRange(BitConverter.GetBytes(value));
-    }
-
     public void Write(float value) {
-        buffer.AddRange(BitConverter.GetBytes(value));
-    }
-
-    public void Write(bool value) {
         buffer.AddRange(BitConverter.GetBytes(value));
     }
 
@@ -92,10 +74,6 @@ public class Packet {
 
     public void Write(uint value) {
         buffer.AddRange(BitConverter.GetBytes(value));
-    }
-
-    public void Write(DateTime value) {
-        Write(value.Ticks);
     }
 
     public void Write(Vector3 value) {
@@ -111,23 +89,13 @@ public class Packet {
         Write(value.w);
     }
 
-    public void Write(Inputs inputs) {
-        foreach (var prop in inputs.GetType().GetProperties()) {
-            Type type = prop.PropertyType;
-            object value = prop.GetValue(inputs, null);
-            if (type == typeof(bool)) Write((bool)value);
-            if (type == typeof(uint)) Write((uint)value);
-        }
-    }
-
     public void Write(PlayerState playerState) {
-        foreach (var prop in playerState.GetType().GetProperties()) {
-            Type type = prop.PropertyType;
-            object value = prop.GetValue(playerState, null);
-            if (type == typeof(string)) Write((string)value);
-            if (type == typeof(Vector3)) Write((Vector3)value);
-            if (type == typeof(Quaternion)) Write((Quaternion)value);
-        }
+        Write(playerState.id);
+        Write(playerState.position);
+        Write(playerState.rotation);
+        Write(playerState.velocity);
+        Write(playerState.angularVelocity);
+        Write(playerState.inputBits);
     }
 
     public byte ReadByte(bool moveReadPos = true) {
@@ -150,16 +118,6 @@ public class Packet {
         }
     }
 
-    public short ReadShort(bool moveReadPos = true) {
-        if (buffer.Count > readPos) {
-            short value = BitConverter.ToInt16(readableBuffer, readPos);
-            if (moveReadPos) readPos += 2;
-            return value;
-        } else {
-            throw new Exception("Could not read value of type 'short'!");
-        }
-    }
-
     public int ReadInt(bool moveReadPos = true) {
         if (buffer.Count > readPos) {
             int value = BitConverter.ToInt32(readableBuffer, readPos);
@@ -170,16 +128,6 @@ public class Packet {
         }
     }
 
-    public long ReadLong(bool moveReadPos = true) {
-        if (buffer.Count > readPos) {
-            long value = BitConverter.ToInt64(readableBuffer, readPos);
-            if (moveReadPos) readPos += 8;
-            return value;
-        } else {
-            throw new Exception("Could not read value of type 'long'!");
-        }
-    }
-
     public float ReadFloat(bool moveReadPos = true) {
         if (buffer.Count > readPos) {
             float value = BitConverter.ToSingle(readableBuffer, readPos);
@@ -187,16 +135,6 @@ public class Packet {
             return value;
         } else {
             throw new Exception("Could not read value of type 'float'!");
-        }
-    }
-
-    public bool ReadBool(bool moveReadPos = true) {
-        if (buffer.Count > readPos) {
-            bool value = BitConverter.ToBoolean(readableBuffer, readPos);
-            if (moveReadPos) readPos += 1;
-            return value;
-        } else {
-            throw new Exception("Could not read value of type 'bool'!");
         }
     }
 
@@ -221,11 +159,6 @@ public class Packet {
         }
     }
 
-    public DateTime ReadDateTime(bool moveReadPos = true) {
-        long ticks = ReadLong(moveReadPos);
-        return new DateTime(ticks);
-    }
-
     public Vector3 ReadVector3(bool moveReadPos = true) {
         return new Vector3(ReadFloat(moveReadPos), ReadFloat(moveReadPos), ReadFloat(moveReadPos));
     }
@@ -234,28 +167,14 @@ public class Packet {
         return new Quaternion(ReadFloat(moveReadPos), ReadFloat(moveReadPos), ReadFloat(moveReadPos), ReadFloat(moveReadPos));
     }
 
-    public Inputs ReadInputs(bool moveReadPos = true) {
-        Inputs inputs = new Inputs();
-
-        foreach (var prop in inputs.GetType().GetProperties()) {
-            Type type = prop.PropertyType;
-            if (type == typeof(bool)) prop.SetValue(inputs, ReadBool(moveReadPos));
-            if (type == typeof(uint)) prop.SetValue(inputs, ReadUint(moveReadPos));
-        }
-
-        return inputs;
-    }
-
-    public PlayerState ReadPlayerState(bool moveReadPos = true) {
-        PlayerState playerState = new PlayerState();
-
-        foreach (var prop in playerState.GetType().GetProperties()) {
-            Type type = prop.PropertyType;
-            if (type == typeof(string)) prop.SetValue(playerState, ReadString(moveReadPos));
-            if (type == typeof(Vector3)) prop.SetValue(playerState, ReadVector3(moveReadPos));
-            if (type == typeof(Quaternion)) prop.SetValue(playerState, ReadQuaternion(moveReadPos));
-        }
-
-        return playerState;
+    public PlayerState ReadPlayerState() {
+        return new PlayerState {
+            id = ReadString(),
+            position = ReadVector3(),
+            rotation = ReadQuaternion(),
+            velocity = ReadVector3(),
+            angularVelocity = ReadVector3(),
+            inputBits = ReadByte(),
+        };
     }
 }

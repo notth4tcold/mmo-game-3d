@@ -1,44 +1,109 @@
-using UnityEngine;
-using System.Collections.Generic;
-using System.Collections;
+﻿using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using UnityEngine;
 
+// Predicting client.
+//
+// Timeline: client and server share tick numbers. The client runs AHEAD of the
+// server by about one-way latency plus a small input buffer, so the input for tick
+// N reaches the server just before the server simulates tick N. The server reports
+// how far ahead each client's inputs arrive (its ack) and the client speeds up or
+// slows down its tick rate a little to keep that lead on target (Overwatch /
+// Rocket League style time dilation).
+//
+// Prediction: each tick stores the state at the START of the tick and the input,
+// then applies the local input (and each remote player's last known input) and
+// steps physics. state(N) + input(N) = state(N + 1).
+//
+// Reconciliation: a server state for tick T is compared with the stored state for
+// tick T. On a mismatch every body is reset to the server's state and ticks
+// T .. now are simulated again from the stored inputs (Gambetta part II). The drawn
+// cubes are smoothed so a correction does not show as a pop.
 public class Client : MonoBehaviour {
     public static Client instance;
     public GameObject playerPrefab;
 
     public string id;
-    private string ip = "127.0.0.1";
-    private int port = 8888;
+    private string ip;
+    private int port;
 
     public bool isReady { get; private set; }
-    private uint currentTick;
-    private uint lastStateReceivedTick;
+    public uint currentTick { get; private set; }
 
     public TcpClientController tcp { get; private set; }
     public UdpClientController udp { get; private set; }
 
-    private float timer;
-    private float timeBetweenTicks;
-
-    private const float tickRate = 120f;
-    private const float tickRateFastPace = 140f;
-    private const float tickRateSlowPace = 100f;
-    private const int bufferSize = 1024;
-
-    public float latency { get; private set; } = 0.0f;
-    public float packetLossChance { get; private set; } = 0.0f;
-
-    public double tickRateCheck { get; private set; }
-    private int ticks;
-    private float lastTickCheck;
-    private uint maxRedundantInputsToSend = 20;
-
     public Dictionary<string, Player> players = new Dictionary<string, Player>();
 
-    private StatePayload[] stateBuffer { get; set; }
-    private Inputs[] inputBuffer { get; set; }
+    private readonly StatePayload[] stateBuffer = new StatePayload[NetConfig.BufferSize];
+    private readonly Inputs[] inputBuffer = new Inputs[NetConfig.BufferSize];
+    private readonly float[] inputSendTime = new float[NetConfig.BufferSize];
+
+    private float timer;
+    private float tickInterval = NetConfig.TickInterval;
+
+    // Newest server state received this frame; older ones are dropped.
+    private ServerState pendingState;
+    private bool hasServerState;
+    private uint lastServerStateTick;
+
+    // The server sends one state per tick, so ticks that never arrive are lost packets.
+    private bool hasReceivedState;
+    private uint firstReceivedStateTick, newestReceivedStateTick;
+    private int receivedStates;
+    public float statePacketLossPercent {
+        get {
+            if (!hasReceivedState) return 0f;
+            float expected = newestReceivedStateTick - firstReceivedStateTick + 1;
+            return Mathf.Max(0f, 100f * (1f - receivedStates / expected));
+        }
+    }
+
+    private bool hasAck;
+    private uint lastAckedInputTick;
+
+    private bool leadInitialized;
+    private float leadVariance;
+    private float lastHardResyncTime = -10f;
+    private const float initialTargetLead = 4f;
+    private const int maxHardResyncTicks = 120;
+
+    private bool connected;
+    private bool connectionFailed;
+    private float connectStartTime;
+    private bool udpConnected;
+    private float nextUdpHelloTime;
+
+    public float rttMs { get; private set; }
+    public float lead { get; private set; }
+    public float leadAverage { get; private set; }
+    public float targetLead { get; private set; } = initialTargetLead;
+    public float tickRateCheck { get; private set; }
+
+    // Automated tests: -bot <seed> drives the player, -duration <s> quits after a while.
+    private BotInput bot;
+    private float quitAtTime = -1f;
+
+    private class Counters {
+        public int ticks, states, corrections, localCorrections, rewoundTicks, hardResyncs;
+        public float maxError, maxLocalError, maxVisualError, maxAngleError;
+
+        public void add(Counters other) {
+            ticks += other.ticks; states += other.states; corrections += other.corrections;
+            localCorrections += other.localCorrections; rewoundTicks += other.rewoundTicks;
+            hardResyncs += other.hardResyncs;
+            maxError = Mathf.Max(maxError, other.maxError);
+            maxLocalError = Mathf.Max(maxLocalError, other.maxLocalError);
+            maxVisualError = Mathf.Max(maxVisualError, other.maxVisualError);
+            maxAngleError = Mathf.Max(maxAngleError, other.maxAngleError);
+        }
+    }
+
+    private Counters second = new Counters();
+    private readonly Counters total = new Counters();
+    private float metricsStartTime;
+    private float lastMetricsTime;
 
     private void Awake() {
         if (instance != null && instance != this) {
@@ -50,58 +115,283 @@ public class Client : MonoBehaviour {
     }
 
     void Start() {
-        this.timeBetweenTicks = 1f / tickRate;
-        this.lastTickCheck = Time.time;
-        this.stateBuffer = new StatePayload[bufferSize];
-        this.inputBuffer = new Inputs[bufferSize];
+        if (NetConfig.HasArg("-bot")) bot = new BotInput(NetConfig.GetInt("-bot", 1));
+        float duration = NetConfig.GetFloat("-duration", -1f);
+        if (duration > 0f) quitAtTime = Time.realtimeSinceStartup + duration;
+
+        metricsStartTime = lastMetricsTime = Time.realtimeSinceStartup;
+        this.ip = InstanciateSceneController.serverIp;
+        this.port = NetConfig.Port;
+        this.connectStartTime = Time.realtimeSinceStartup;
+        Debug.Log("Connecting to server at " + this.ip + ":" + this.port);
         connectToTcp();
     }
 
-    void Update() {
-        this.timer += Time.deltaTime;
-
-        while (this.timer >= this.timeBetweenTicks) {
-            this.timer -= this.timeBetweenTicks;
-            handleTick(this.timeBetweenTicks);
-            this.currentTick++;
-            this.ticks++;
+    // Shown on screen until the player spawns.
+    public string status {
+        get {
+            if (isReady) return "Conectado";
+            if (connected) return "Conectado, entrando na partida...";
+            string target = ip + ":" + port;
+            if (connectionFailed) return "Nao foi possivel conectar em " + target;
+            if (Time.realtimeSinceStartup - connectStartTime > 5f) {
+                return "Sem resposta de " + target + " (no PC do servidor use 127.0.0.1)";
+            }
+            return "Conectando em " + target + "...";
         }
     }
 
-    void handleTick(float tickTime) {
-        if (this.isReady) {
-            uint bufferIndex = this.currentTick % bufferSize;
+    void Update() {
+        ThreadManager.UpdateMain();
 
-            var newInputs = new Inputs(this.currentTick);
-            newInputs.SetInputs();
-            this.inputBuffer[bufferIndex] = newInputs;
+        if (connected && !udpConnected && this.udp != null && Time.realtimeSinceStartup >= nextUdpHelloTime) {
+            sendUdpHello();
+        }
 
-            StatePayload statePayload = new StatePayload(this.currentTick, this.players);
-            this.stateBuffer[bufferIndex] = statePayload;
+        if (pendingState != null) {
+            ServerState state = pendingState;
+            pendingState = null;
+            processServerState(state);
+        }
 
-            InputPayload inputPayload = new InputPayload(this.currentTick);
-            uint lastTickCheck = this.lastStateReceivedTick;
-            if (this.currentTick - lastTickCheck > this.maxRedundantInputsToSend) lastTickCheck = this.currentTick - this.maxRedundantInputsToSend;
-            for (uint tick = lastTickCheck; tick <= this.currentTick; ++tick) {
-                if (this.inputBuffer[tick % bufferSize] == null) {
+        timer = Mathf.Min(timer + Time.deltaTime, NetConfig.MaxFrameTime);
+        while (timer >= tickInterval) {
+            timer -= tickInterval;
+            handleTick();
+        }
+
+        logMetrics();
+
+        if (quitAtTime > 0f && Time.realtimeSinceStartup >= quitAtTime) {
+            quitAtTime = -1f;
+            Debug.Log("[CLIENT] test duration reached, quitting");
+            Application.Quit();
+        }
+    }
+
+    void handleTick() {
+        if (!isReady) return;
+
+        uint tick = currentTick;
+        int index = (int)(tick % NetConfig.BufferSize);
+        Player me = players[id];
+
+        Inputs inputs = bot != null ? bot.Next(tick, me.rb.position) : Inputs.FromKeyboard(tick);
+        inputBuffer[index] = inputs;
+        stateBuffer[index] = new StatePayload(tick, players);
+        inputSendTime[index] = Time.realtimeSinceStartup;
+
+        sendInputs(tick);
+        simulateTick(tick);
+
+        currentTick = tick + 1;
+        second.ticks++;
+    }
+
+    void simulateTick(uint tick) {
+        foreach (var player in players.Values) {
+            if (player.rb == null) continue;
+            player.playerController.movePlayer(player.id == id ? inputFor(tick) : player.lastInputs);
+        }
+        InstanciateSceneController.Instance.clientPhysicsScene.Simulate(NetConfig.TickInterval);
+    }
+
+    Inputs inputFor(uint tick) {
+        Inputs inputs = inputBuffer[tick % NetConfig.BufferSize];
+        return inputs != null && inputs.tick == tick ? inputs : null;
+    }
+
+    // Every input the server has not acknowledged yet, so a lost packet is covered by
+    // the next one (Gaffer "Deterministic Lockstep", codersblock redundant inputs).
+    void sendInputs(uint tick) {
+        uint first = tick >= NetConfig.MaxRedundantInputs - 1 ? tick - (NetConfig.MaxRedundantInputs - 1) : 0;
+        if (hasAck && lastAckedInputTick + 1 > first) first = lastAckedInputTick + 1;
+        if (first > tick) first = tick;
+        while (first < tick && inputFor(first) == null) first++;
+
+        Packet packet = new Packet();
+        packet.Write("OnClientInput");
+        packet.Write(id);
+        packet.Write(first);
+        packet.Write((byte)(tick - first + 1));
+        for (uint t = first; t <= tick; t++) {
+            Inputs inputs = inputFor(t);
+            packet.Write(inputs != null ? inputs.ToBits() : (byte)0);
+        }
+
+        sendUdpData(packet);
+    }
+
+    public void OnPlayerMovementState(Packet packet) {
+        var state = new ServerState { tick = packet.ReadUint() };
+
+        int count = packet.ReadInt();
+        for (int i = 0; i < count; i++) state.players.Add(packet.ReadPlayerState());
+
+        int ackCount = packet.ReadInt();
+        for (int i = 0; i < ackCount; i++) {
+            string playerId = packet.ReadString();
+            state.acks[playerId] = packet.ReadUint();
+        }
+
+        if (!hasReceivedState) {
+            hasReceivedState = true;
+            firstReceivedStateTick = newestReceivedStateTick = state.tick;
+        }
+        if (state.tick >= firstReceivedStateTick) {
+            receivedStates++;
+            if (state.tick > newestReceivedStateTick) newestReceivedStateTick = state.tick;
+        }
+
+        if (pendingState == null || state.tick > pendingState.tick) pendingState = state;
+    }
+
+    void processServerState(ServerState state) {
+        if (hasServerState && state.tick <= lastServerStateTick) return;
+        hasServerState = true;
+        lastServerStateTick = state.tick;
+        second.states++;
+
+        foreach (var playerState in state.players) {
+            if (playerState.id != id && players.TryGetValue(playerState.id, out Player remote)) {
+                remote.lastInputs = Inputs.FromBits(0, playerState.inputBits);
+            }
+        }
+
+        if (!isReady) {
+            applyServerState(state);
+            return;
+        }
+
+        if (state.acks.TryGetValue(id, out uint ack)) updateClock(state.tick, ack);
+
+        // Not simulated by the server yet.
+        if (state.find(id) == null) return;
+
+        if (state.tick > currentTick) {
+            // Server is ahead of our prediction: take its state and continue from there.
+            applyServerState(state);
+            currentTick = state.tick;
+            second.hardResyncs++;
+            return;
+        }
+
+        reconcile(state);
+    }
+
+    void updateClock(uint stateTick, uint ack) {
+        if (!hasAck || ack > lastAckedInputTick) {
+            int index = (int)(ack % NetConfig.BufferSize);
+            if (inputBuffer[index] != null && inputBuffer[index].tick == ack) {
+                float sample = (Time.realtimeSinceStartup - inputSendTime[index]) * 1000f;
+                rttMs = rttMs <= 0f ? sample : rttMs * 0.9f + sample * 0.1f;
+            }
+            lastAckedInputTick = ack;
+            hasAck = true;
+        }
+
+        // Inputs the server has queued ahead of the tick it simulates next.
+        lead = (float)((long)ack - stateTick + 1);
+
+        if (!leadInitialized) {
+            leadAverage = lead;
+            leadVariance = 0f;
+            leadInitialized = true;
+        }
+        float delta = lead - leadAverage;
+        leadAverage += 0.05f * delta;
+        leadVariance = 0.95f * leadVariance + 0.05f * delta * delta;
+
+        // Keep enough buffered inputs to ride out jitter: 2 ticks plus 2.5 standard deviations.
+        targetLead = Mathf.Clamp(2f + 2.5f * Mathf.Sqrt(leadVariance), 2f, 30f);
+
+        // Inputs arriving after the server needed them: jump ahead instead of waiting.
+        if (lead < 0f && Time.realtimeSinceStartup - lastHardResyncTime > 1f) {
+            hardResync(Mathf.Min(Mathf.CeilToInt(targetLead - lead), maxHardResyncTicks));
+            return;
+        }
+
+        float error = leadAverage - targetLead;
+        float dilation = Mathf.Clamp(error * 0.01f, -0.1f, 0.1f);
+        tickInterval = NetConfig.TickInterval * (1f + dilation);
+    }
+
+    void hardResync(int ticks) {
+        lastHardResyncTime = Time.realtimeSinceStartup;
+        second.hardResyncs++;
+        leadInitialized = false;
+
+        // Skipped ticks repeat the last input, which is what the server does for them.
+        Inputs last = inputFor(currentTick - 1) ?? new Inputs();
+        for (int i = 0; i < ticks; i++) {
+            uint t = currentTick + (uint)i;
+            int index = (int)(t % NetConfig.BufferSize);
+            inputBuffer[index] = last.WithTick(t);
+            stateBuffer[index] = null;
+            inputSendTime[index] = Time.realtimeSinceStartup;
+        }
+        currentTick += (uint)ticks;
+        Debug.Log("[CLIENT] hard resync +" + ticks + " ticks");
+    }
+
+    void reconcile(ServerState state) {
+        StatePayload predicted = stateBuffer[state.tick % NetConfig.BufferSize];
+        bool mispredicted = predicted == null || predicted.tick != state.tick;
+        float maxError = 0f;
+        float localError = 0f;
+        float maxAngleError = 0f;
+        bool localWrong = predicted == null || predicted.tick != state.tick;
+
+        if (!mispredicted) {
+            foreach (var serverPlayer in state.players) {
+                if (!players.ContainsKey(serverPlayer.id)) continue;
+                if (!predicted.playerstates.TryGetValue(serverPlayer.id, out PlayerState mine)) {
+                    mispredicted = true;
                     continue;
                 }
-                inputPayload.inputList.Add(this.inputBuffer[tick % bufferSize]);
+
+                float error = Vector3.Distance(serverPlayer.position, mine.position);
+                float angle = Quaternion.Angle(serverPlayer.rotation, mine.rotation);
+                bool wrong = error > NetConfig.PositionTolerance || angle > NetConfig.RotationToleranceDegrees;
+                if (wrong) mispredicted = true;
+
+                maxError = Mathf.Max(maxError, error);
+                maxAngleError = Mathf.Max(maxAngleError, angle);
+                if (serverPlayer.id == id) {
+                    localError = error;
+                    localWrong = wrong;
+                }
             }
-
-            Packet packet = new Packet();
-            packet.Write("OnClientInput");
-            packet.Write(id);
-            packet.Write(inputPayload.inputList.Count);
-            foreach (Inputs inputs in inputPayload.inputList) {
-                packet.Write(inputs);
-            }
-
-            if (Random.value > this.packetLossChance) ThreadManager.ExecuteOnMainThread(() => { StartCoroutine(sendUdpData(packet)); });
-
-            this.players[id].playerController.movePlayer(newInputs);
         }
-        InstanciateSceneController.Instance.clientPhysicsScene.Simulate(tickTime);
+
+        if (!mispredicted) return;
+
+        second.corrections++;
+        if (localWrong) second.localCorrections++;
+        second.maxAngleError = Mathf.Max(second.maxAngleError, maxAngleError);
+        second.maxError = Mathf.Max(second.maxError, maxError);
+        second.maxLocalError = Mathf.Max(second.maxLocalError, localError);
+        second.rewoundTicks += (int)(currentTick - state.tick);
+
+        foreach (var player in players.Values) player.visual?.BeginCorrection();
+
+        applyServerState(state);
+        for (uint t = state.tick; t < currentTick; t++) {
+            stateBuffer[t % NetConfig.BufferSize] = new StatePayload(t, players);
+            simulateTick(t);
+        }
+
+        foreach (var player in players.Values) player.visual?.EndCorrection();
+    }
+
+    void applyServerState(ServerState state) {
+        foreach (var serverPlayer in state.players) {
+            if (!players.TryGetValue(serverPlayer.id, out Player player) || player.rb == null) continue;
+            player.rb.position = serverPlayer.position;
+            player.rb.rotation = serverPlayer.rotation;
+            player.rb.velocity = serverPlayer.velocity;
+            player.rb.angularVelocity = serverPlayer.angularVelocity;
+        }
     }
 
     void connectToTcp() {
@@ -112,8 +402,10 @@ public class Client : MonoBehaviour {
     public void OnConnectByTcp(Packet packet) {
         this.id = packet.ReadString();
         var player = new Player(this.id);
-        player.username = "Mei";
-        this.players.Add(this.id, player);
+        player.username = bot != null ? "Bot " + this.id : "Mei";
+        this.players[this.id] = player;
+        this.connected = true;
+        Debug.Log("[CLIENT] connected by tcp, id " + this.id);
 
         connectToUdp();
     }
@@ -122,14 +414,21 @@ public class Client : MonoBehaviour {
         UdpClient socketUdp = new UdpClient(((IPEndPoint)this.tcp.getSocket().Client.LocalEndPoint).Port);
         this.udp = new UdpClientController(socketUdp, this.ip, this.port);
         this.udp.connect();
+        sendUdpHello();
+    }
 
+    // Repeated until the server answers, because the first datagram can be lost.
+    void sendUdpHello() {
+        nextUdpHelloTime = Time.realtimeSinceStartup + 0.25f;
         Packet packet = new Packet();
         packet.Write("OnConnectByUdp");
         packet.Write(this.id);
-        ThreadManager.ExecuteOnMainThread(() => { StartCoroutine(sendUdpData(packet)); });
+        sendUdpData(packet);
     }
 
     public void OnConnectByUdp(Packet packet) {
+        if (udpConnected) return;
+        udpConnected = true;
         requestSpawnPlayer();
     }
 
@@ -138,35 +437,35 @@ public class Client : MonoBehaviour {
         packet.Write("OnRequestSpawnPlayer");
         packet.Write(this.id);
         packet.Write(this.players[this.id].username);
-        ThreadManager.ExecuteOnMainThread(() => { StartCoroutine(sendTcpData(packet)); });
+        packet.Write(Time.realtimeSinceStartup);
+        sendTcpData(packet);
     }
 
     public void OnRequestSpawnPlayer(Packet packet) {
         Vector3 position = packet.ReadVector3();
         Quaternion rotation = packet.ReadQuaternion();
-        int ticksUntilSpawn = packet.ReadInt();
         uint serverTick = packet.ReadUint();
+        float requestTime = packet.ReadFloat();
 
-        this.currentTick = serverTick + (uint)ticksUntilSpawn + 1;
-        this.lastStateReceivedTick = this.currentTick;
+        // By the time our first input reaches the server it has advanced one round trip.
+        float rtt = Time.realtimeSinceStartup - requestTime;
+        rttMs = rtt * 1000f;
+        this.currentTick = serverTick + (uint)Mathf.CeilToInt(rtt / NetConfig.TickInterval) + (uint)initialTargetLead;
 
-        Debug.Log("New player");
-        ThreadManager.ExecuteOnMainThread(() => {
-            var playerGO = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
-            playerGO.GetComponent<Renderer>().material.color = Color.blue;
+        var playerGO = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
+        playerGO.name = "Client player " + id;
+        playerGO.transform.SetPositionAndRotation(position, rotation);
 
-            playerGO.transform.position = position;
-            playerGO.GetComponent<Rigidbody>().position = position;
-            playerGO.transform.rotation = rotation;
-            playerGO.GetComponent<Rigidbody>().rotation = rotation;
+        Player me = this.players[id];
+        me.rb = playerGO.GetComponent<Rigidbody>();
+        me.rb.position = position;
+        me.rb.rotation = rotation;
+        me.rb.isKinematic = false;
+        me.playerController = playerGO.GetComponent<PlayerController>();
+        me.visual = VisualSmoother.Create(me.rb, Color.blue);
+        this.isReady = true;
 
-            this.players[id].rb = playerGO.GetComponent<Rigidbody>();
-            this.players[id].playerController = playerGO.GetComponent<PlayerController>();
-            this.players[id].rb.isKinematic = false;
-            this.isReady = true;
-
-            Debug.Log("PREDICTED TICK: " + this.currentTick);
-        });
+        Debug.Log("[CLIENT] spawned at tick " + this.currentTick + " (server tick " + serverTick + ", rtt " + NetConfig.F(rttMs, "F0") + " ms)");
     }
 
     public void OnRequestSpawnEnemy(Packet packet) {
@@ -175,179 +474,100 @@ public class Client : MonoBehaviour {
         Vector3 position = packet.ReadVector3();
         Quaternion rotation = packet.ReadQuaternion();
 
-        if (this.players.ContainsKey(enemyId)) return;
+        if (enemyId == this.id || this.players.ContainsKey(enemyId)) return;
 
-        Debug.Log("New enemy: " + enemyName + " " + enemyId);
-        ThreadManager.ExecuteOnMainThread(() => {
-            var playerGO = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
-            playerGO.GetComponent<Renderer>().material.color = Color.gray;
+        var playerGO = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
+        playerGO.name = "Client enemy " + enemyId;
+        playerGO.transform.SetPositionAndRotation(position, rotation);
 
-            playerGO.transform.position = position;
-            playerGO.GetComponent<Rigidbody>().position = position;
-            playerGO.transform.rotation = rotation;
-            playerGO.GetComponent<Rigidbody>().rotation = rotation;
+        Player enemyPlayer = new Player(enemyId);
+        enemyPlayer.username = enemyName;
+        enemyPlayer.rb = playerGO.GetComponent<Rigidbody>();
+        enemyPlayer.rb.position = position;
+        enemyPlayer.rb.rotation = rotation;
+        enemyPlayer.rb.isKinematic = false;
+        enemyPlayer.playerController = playerGO.GetComponent<PlayerController>();
+        enemyPlayer.visual = VisualSmoother.Create(enemyPlayer.rb, Color.gray);
 
-            Player enemyPlayer = new Player(enemyId);
-            enemyPlayer.username = enemyName;
-            enemyPlayer.rb = playerGO.GetComponent<Rigidbody>();
-            enemyPlayer.playerController = playerGO.GetComponent<PlayerController>();
-            enemyPlayer.rb.isKinematic = false;
-
-            this.players.Add(enemyId, enemyPlayer);
-        });
-    }
-
-    public void OnPlayerMovementState(Packet packet) {
-        uint serverTick = packet.ReadUint();
-        //Debug.Log("rtt: " + (currentTick - serverTick));
-
-        int totalPlayers = packet.ReadInt();
-
-        StatePayload serverState = new StatePayload(serverTick);
-
-        for (int i = 0; i < totalPlayers; i++) {
-            PlayerState playerState = packet.ReadPlayerState();
-            serverState.playerstates.Add(playerState.id, playerState);
-        }
-
-        for (int i = 0; i < totalPlayers; i++) {
-            string clientRunPaceId = packet.ReadString();
-            string clientRunPace = packet.ReadString();
-
-            if (clientRunPaceId == this.id) {
-                switch (clientRunPace) {
-                    case "inputBufferIsLow":
-                        ThreadManager.ExecuteOnMainThread(() => { this.timeBetweenTicks = 1f / tickRateFastPace; });
-                        //Debug.Log("inputBufferIsLow");
-                        break;
-                    case "inputBufferIsHigh":
-                        ThreadManager.ExecuteOnMainThread(() => { this.timeBetweenTicks = 1f / tickRateSlowPace; });
-                        //Debug.Log("inputBufferIsHigh");
-                        break;
-                    default:
-                        ThreadManager.ExecuteOnMainThread(() => { this.timeBetweenTicks = 1f / tickRate; });
-                        //Debug.Log("inputBufferIsOk");
-                        break;
-                }
-            }
-        }
-
-        processNewPlayerStateFromServer(serverState);
-    }
-
-    void processNewPlayerStateFromServer(StatePayload statePayload) {
-        if (!this.isReady || !statePayload.playerstates.ContainsKey(this.id)) return;
-
-        this.lastStateReceivedTick = statePayload.tick;
-        uint bufferIndex = statePayload.tick % bufferSize;
-
-        foreach (var player in this.players.Values) {
-
-            if (this.stateBuffer[bufferIndex] == null ||
-                this.stateBuffer[bufferIndex].playerstates == null ||
-                !this.stateBuffer[bufferIndex].playerstates.ContainsKey(player.id)) continue;
-
-            Vector3 positionError = statePayload.playerstates[player.id].position - this.stateBuffer[bufferIndex].playerstates[player.id].position;
-            float rotationError = 1.0f - Quaternion.Dot(statePayload.playerstates[player.id].rotation, this.stateBuffer[bufferIndex].playerstates[player.id].rotation);
-
-            if (positionError.sqrMagnitude > 0.00001f || rotationError > 0.00001f) {
-                if (player.id == this.id) {
-                    var msg = "Reconciliate - error at server tick " + statePayload.tick + " (rewinding " + (this.currentTick - statePayload.tick) + " ticks at tick " + this.currentTick + ")";
-                    //Debug.Log(msg);
-                    LogViewer.instance.Log(msg);
-                } else {
-                    var msg = "Enemy reconciliate - error at server tick " + statePayload.tick + " (rewinding " + (this.currentTick - statePayload.tick) + " ticks at tick " + this.currentTick + ")";
-                    //Debug.Log(msg);
-                    LogViewer.instance.Log(msg);
-                }
-
-                ThreadManager.ExecuteOnMainThread(() => {
-                    foreach (var enemyPlayer in this.players.Values) {
-                        this.players[enemyPlayer.id].rb.position = statePayload.playerstates[enemyPlayer.id].position;
-                        this.players[enemyPlayer.id].rb.gameObject.transform.position = statePayload.playerstates[enemyPlayer.id].position;
-                        this.players[enemyPlayer.id].rb.rotation = statePayload.playerstates[enemyPlayer.id].rotation;
-                        this.players[enemyPlayer.id].rb.gameObject.transform.rotation = statePayload.playerstates[enemyPlayer.id].rotation;
-                        this.players[enemyPlayer.id].rb.velocity = statePayload.playerstates[enemyPlayer.id].velocity;
-                        this.players[enemyPlayer.id].rb.angularVelocity = statePayload.playerstates[enemyPlayer.id].angularVelocity;
-                    }
-
-                    uint rewind_tick = statePayload.tick;
-                    while (rewind_tick < this.currentTick) {
-                        bufferIndex = rewind_tick % bufferSize;
-
-                        foreach (var playerRewind in this.players.Values) {
-                            if (!this.stateBuffer[bufferIndex].playerstates.ContainsKey(playerRewind.id)) {
-                                this.stateBuffer[bufferIndex].playerstates.Add(playerRewind.id, statePayload.playerstates[playerRewind.id]);
-                            }
-                            this.stateBuffer[bufferIndex].playerstates[playerRewind.id].position = this.players[playerRewind.id].rb.position;
-                            this.stateBuffer[bufferIndex].playerstates[playerRewind.id].rotation = this.players[playerRewind.id].rb.rotation;
-                        }
-
-                        this.players[id].playerController.movePlayer(this.inputBuffer[bufferIndex]);
-
-                        InstanciateSceneController.Instance.clientPhysicsScene.Simulate(timeBetweenTicks);
-
-                        ++rewind_tick;
-                    }
-                });
-            }
-        }
-    }
-
-    public void updateTickRateCheck() {
-        var now = Time.time;
-        var timeDiff = now - this.lastTickCheck;
-
-        if (timeDiff < 1) return;
-
-        this.tickRateCheck = this.ticks / timeDiff;
-        this.ticks = 0;
-        this.lastTickCheck = now;
-    }
-
-    IEnumerator sendTcpData(Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
-        if (this.tcp != null) {
-            packet.WriteLength();
-            this.tcp.sendData(packet);
-        }
-    }
-
-    IEnumerator sendUdpData(Packet packet) {
-        yield return new WaitForSeconds(this.latency);
-
-        if (this.udp != null) {
-            packet.WriteLength();
-            this.udp.sendData(packet);
-        }
+        this.players.Add(enemyId, enemyPlayer);
+        Debug.Log("[CLIENT] enemy " + enemyId + " (" + enemyName + ") joined");
     }
 
     public void OnDisconnectEnemy(Packet packet) {
-        string id = packet.ReadString();
+        string enemyId = packet.ReadString();
+        if (enemyId == this.id || !this.players.TryGetValue(enemyId, out Player enemy)) return;
 
-        if (!this.players.ContainsKey(id)) return;
+        if (enemy.rb != null) Destroy(enemy.rb.gameObject);
+        this.players.Remove(enemyId);
+        Debug.Log("[CLIENT] enemy " + enemyId + " left");
+    }
 
-        ThreadManager.ExecuteOnMainThread(() => {
-            Destroy(this.players[id].rb.gameObject);
-        });
+    void sendTcpData(Packet packet) {
+        if (this.tcp == null) return;
+        packet.WriteLength();
+        this.tcp.sendData(packet);
+    }
 
-        this.players.Remove(id);
+    void sendUdpData(Packet packet) {
+        if (this.udp == null) return;
+        packet.WriteLength();
+        this.udp.sendData(packet);
+    }
+
+    void logMetrics() {
+        float now = Time.realtimeSinceStartup;
+        float elapsed = now - lastMetricsTime;
+        if (elapsed < 1f) return;
+
+        foreach (var player in players.Values) {
+            if (player.visual != null) second.maxVisualError = Mathf.Max(second.maxVisualError, player.visual.currentError);
+        }
+
+        tickRateCheck = second.ticks / elapsed;
+        if (isReady) {
+            Debug.Log("[METRIC] role=client id=" + id + " t=" + NetConfig.F(now - metricsStartTime, "F1") +
+                      " tick=" + currentTick + " tps=" + NetConfig.F(tickRateCheck, "F1") +
+                      " rtt=" + NetConfig.F(rttMs, "F1") + " lead=" + NetConfig.F(leadAverage, "F1") +
+                      " target=" + NetConfig.F(targetLead, "F1") + " states=" + second.states +
+                      " corr=" + second.corrections + " localCorr=" + second.localCorrections +
+                      " rewound=" + second.rewoundTicks + " maxErr=" + NetConfig.F(second.maxError, "F3") +
+                      " maxLocalErr=" + NetConfig.F(second.maxLocalError, "F3") +
+                      " visErr=" + NetConfig.F(second.maxVisualError, "F3") + " maxAngle=" + NetConfig.F(second.maxAngleError, "F1") +
+                      " resync=" + second.hardResyncs +
+                      " players=" + players.Count);
+            total.add(second);
+        }
+
+        second = new Counters();
+        lastMetricsTime = now;
     }
 
     public void disconnect() {
-        if (!this.isReady) return;
+        if (!this.connected && this.tcp == null) return;
+        if (!this.connected) this.connectionFailed = true;
+        bool wasReady = this.isReady;
+        this.connected = false;
         this.isReady = false;
 
-        this.tcp.disconnect();
-        this.udp.disconnect();
+        this.tcp?.disconnect();
+        this.udp?.disconnect();
         this.tcp = null;
         this.udp = null;
 
-        ThreadManager.ExecuteOnMainThread(() => {
-            Destroy(this.players[this.id].rb.gameObject);
-        });
+        foreach (var player in this.players.Values) {
+            if (player.rb != null) Destroy(player.rb.gameObject);
+        }
+        this.players.Clear();
 
         Debug.Log("Disconnected from server!");
+        if (bot != null && wasReady) Application.Quit();
+    }
+
+    private void OnApplicationQuit() {
+        Debug.Log("[SUMMARY] role=client id=" + id + " ticks=" + total.ticks + " corr=" + total.corrections +
+                  " localCorr=" + total.localCorrections + " rewound=" + total.rewoundTicks +
+                  " maxErr=" + NetConfig.F(total.maxError, "F3") + " maxLocalErr=" + NetConfig.F(total.maxLocalError, "F3") +
+                  " visErr=" + NetConfig.F(total.maxVisualError, "F3") + " resync=" + total.hardResyncs);
+        disconnect();
     }
 }

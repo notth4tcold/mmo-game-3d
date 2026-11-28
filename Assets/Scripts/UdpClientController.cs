@@ -45,16 +45,16 @@ public class UdpClientController {
             byte[] data = socket.EndReceive(result, ref endPoint);
             socket.BeginReceive(receiveCallback, null);
             if (data.Length < 4) {
-                Debug.Log("Err. receiving udp data! Disconnecting client udp... \n DATA LENGHT < 4");
-                Client.instance.disconnect();
+                Debug.Log("Err. receiving udp data! DATA LENGHT < 4");
                 return;
             }
 
             handleData(data);
+        } catch (ObjectDisposedException) {
+            // Socket closed by disconnect().
         } catch (System.Exception e) {
-            Debug.Log(e);
-            Debug.Log("Err. receiving udp data!");
-            Client.instance.disconnect();
+            Debug.Log("Err. receiving udp data! " + e.Message);
+            ThreadManager.ExecuteOnMainThread(() => Client.instance?.disconnect());
         }
     }
 
@@ -67,8 +67,13 @@ public class UdpClientController {
         int id = packet.ReadInt(); //só para remover o id do pacote
         string method = packet.ReadString();
 
-        MethodInfo theMethod = Client.instance.GetType().GetMethod(method);
-        theMethod.Invoke(Client.instance, new object[] { packet });
+        // Network callbacks run on a socket thread; game state is only touched on the main thread.
+        ThreadManager.ExecuteOnMainThread(() => {
+            if (Client.instance == null) return;
+            MethodInfo theMethod = Client.instance.GetType().GetMethod(method);
+            if (theMethod == null) { Debug.LogWarning("Unknown udp message " + method); return; }
+            theMethod.Invoke(Client.instance, new object[] { packet });
+        });
     }
 
     public void sendData(Packet packet) {
@@ -101,14 +106,8 @@ public class UdpClientController {
         lastCheck = now;
     }
 
-    public double GetPacketLossRate() {
-        // TODO CORRIGIR PARA CALCULAR CORRETAMENTE OS PACOTES QUE NAO VIERAM USANDO O TICK DO PACOTE
-        if (totalPacketsReceived <= 0 || totalPacketsSent <= 0) return 0;
-        return (double)(totalPacketsSent - totalPacketsReceived) / totalPacketsSent * 100;
-    }
-
     public void disconnect() {
-        socket.Close();
+        socket?.Close();
         endPoint = null;
         socket = null;
         totalBytesSent = 0;

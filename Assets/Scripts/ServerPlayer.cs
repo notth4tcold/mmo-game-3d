@@ -1,67 +1,90 @@
 using System.Net;
 using UnityEngine;
-using UnityEngine.AI;
 
 public class ServerPlayer {
     public string id { get; private set; }
     public string username { get; set; }
-    public bool isReady { get; set; }
 
     public TcpServerController tcp { get; set; }
     public IPEndPoint endPointUdp { get; set; }
 
     public Rigidbody rb { get; set; }
     public PlayerController playerController { get; set; }
+    public int spawnSlot { get; set; } = -1;
 
-    public Inputs[] inputBuffer { get; set; }
-    private int inputBufferSize;
-    private const int bufferSize = 1024;
+    // Body exists in the server scene (kinematic until active).
+    public bool spawned { get; set; }
+    // Being simulated with the client's inputs.
+    public bool active { get; set; }
+    // Tick of the first input that arrived in time; the body starts moving there,
+    // the same tick the client started predicting from.
+    public bool hasActivationTick { get; private set; }
+    public uint activationTick { get; private set; }
 
-    public uint lastInputTickRecieved;
+    private readonly Inputs[] inputBuffer = new Inputs[NetConfig.BufferSize];
+    public bool hasReceivedInput { get; private set; }
+    public uint lastInputTickReceived { get; private set; }
+    public Inputs lastAppliedInput { get; private set; } = new Inputs();
 
-    public bool first = true;
+    // Metrics, reset every second by the server.
+    public int ticksSimulated;
+    public int missingInputs;
+    public int lateInputs;
 
     public ServerPlayer(string id) {
         this.id = id;
-        this.inputBuffer = new Inputs[bufferSize];
     }
 
-    public void addInputs(Inputs inputs) {
-        uint bufferIndex = inputs.tick % bufferSize;
-        inputBuffer[bufferIndex] = inputs;
-        inputBufferSize++;
+    public void receiveInput(Inputs inputs, uint serverTick) {
+        if (!hasReceivedInput || inputs.tick > lastInputTickReceived) {
+            lastInputTickReceived = inputs.tick;
+            hasReceivedInput = true;
+        }
 
-        if (first) {
-            first = false;
-            Debug.Log("first tick: " + inputs.tick);
+        // The server already simulated this tick without it.
+        if (inputs.tick < serverTick) {
+            if (inputs.tick == lastInputTickReceived) lateInputs++;
+            return;
+        }
+
+        int index = (int)(inputs.tick % NetConfig.BufferSize);
+        Inputs existing = inputBuffer[index];
+        if (existing != null && existing.tick == inputs.tick) return;
+        inputBuffer[index] = inputs;
+
+        if (spawned && !active && !hasActivationTick) {
+            activationTick = inputs.tick;
+            hasActivationTick = true;
         }
     }
 
-    public Inputs getNextInputs(uint tick) {
-        uint bufferIndex = tick % bufferSize;
+    // The input for this tick; a missing one is replaced by the last input applied,
+    // rather than stalling (Gaffer "State Synchronization").
+    public Inputs takeInput(uint tick) {
+        ticksSimulated++;
+        int index = (int)(tick % NetConfig.BufferSize);
+        Inputs inputs = inputBuffer[index];
 
-        if (Client.instance != null && Client.instance.id == id) {
-            //Debug.LogWarning("" + id);
+        if (inputs != null && inputs.tick == tick) {
+            inputBuffer[index] = null;
+            lastAppliedInput = inputs;
+            return inputs;
         }
 
-        if (inputBuffer[bufferIndex] == null) {
-            Debug.Log("Lost tick at: " + tick + " using last one");
-            uint index = (tick - 1) % bufferSize;
-            return inputBuffer[index];
-        }
-
-        inputBufferSize--;
-        return inputBuffer[bufferIndex];
+        missingInputs++;
+        lastAppliedInput = lastAppliedInput.WithTick(tick);
+        return lastAppliedInput;
     }
 
-    public int getInputsSize() {
-        return inputBufferSize;
+    // Inputs queued ahead of the server: ticks serverTick .. lastInputTickReceived.
+    public int bufferedInputs(uint serverTick) {
+        return hasReceivedInput ? (int)((long)lastInputTickReceived - serverTick + 1) : 0;
     }
 
     public void disconnect() {
-        tcp.disconnect();
+        tcp?.disconnect();
         tcp = null;
         endPointUdp = null;
-        isReady = false;
+        active = false;
     }
 }

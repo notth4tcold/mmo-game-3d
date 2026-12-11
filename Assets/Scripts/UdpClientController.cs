@@ -45,7 +45,7 @@ public class UdpClientController {
             byte[] data = socket.EndReceive(result, ref endPoint);
             socket.BeginReceive(receiveCallback, null);
             if (data.Length < 4) {
-                Debug.Log("Err. receiving udp data! DATA LENGHT < 4");
+                Debug.Log("Err. receiving udp data! DATA LENGTH < 4");
                 return;
             }
 

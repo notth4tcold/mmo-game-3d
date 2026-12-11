@@ -153,7 +153,7 @@ UDP perde pacotes. Por isso cada pacote leva **todos os inputs que o servidor ai
 Quando chega o estado do servidor para o tick S:
 1. compara com o que o cliente previu para S (tolerância de **1 cm** na posição e **1°** na rotação);
 2. se estiver igual, não faz nada (o caso normal);
-3. se estiver diferente, aplica o estado do servidor e **re-simula** do tick S até agora com os inputs guardados.
+3. se estiver diferente, aplica o estado do servidor e **simula de novo** do tick S até agora com os inputs guardados.
 
 Só o estado mais novo é usado, e o rewind é **um só** para todos os jogadores.
 
@@ -195,7 +195,7 @@ Medido a 50 fps com 4 jogadores: na rede normal, os pulos dos outros jogadores c
 - Cada jogador nasce num ponto separado, para ninguém nascer dentro de outro.
 - Cliente e servidor ficam em **cenas de física separadas** (`LocalPhysicsMode.Physics3D`), e por isso o mesmo PC pode ser os dois.
 
-📍 `PlayerController.cs` e `InstanciateSceneController.cs`
+📍 `PlayerController.cs` e `InstantiateSceneController.cs`
 
 ---
 
@@ -234,7 +234,7 @@ Todos em `Assets/Scripts/`, a não ser quando indicado.
 | `TcpClientController.cs`, `TcpServerController.cs` | Conexão TCP (entrar, sair, spawn) |
 | `UdpClientController.cs`, `UdpServerController.cs` | UDP (inputs e estados, 120 vezes por segundo) |
 | `ThreadManager.cs` | Leva as mensagens da rede para a thread principal do Unity |
-| `InstanciateSceneController.cs` | Botões Server/Client: cria as cenas de física separadas |
+| `InstantiateSceneController.cs` | Botões Server/Client: cria as cenas de física separadas |
 | `ServerIpField.cs` | O campo de IP da tela inicial |
 | `LogViewer.cs` | Os textos de diagnóstico na tela |
 | `BotInput.cs` | Jogador robô dos testes (`-bot <número>`) |

@@ -6,7 +6,7 @@ public class TcpServerController {
     private int dataBufferSize = 4096;
     private TcpClient socket;
     private NetworkStream stream;
-    private byte[] recieveBuffer;
+    private byte[] receiveBuffer;
     private Packet receiveData;
     private string id;
 
@@ -22,26 +22,26 @@ public class TcpServerController {
         stream = socket.GetStream();
 
         receiveData = new Packet();
-        recieveBuffer = new byte[dataBufferSize];
+        receiveBuffer = new byte[dataBufferSize];
 
-        stream.BeginRead(recieveBuffer, 0, dataBufferSize, receiveCallback, null);
+        stream.BeginRead(receiveBuffer, 0, dataBufferSize, receiveCallback, null);
     }
 
     private void receiveCallback(System.IAsyncResult result) {
         try {
-            int byteLenght = stream.EndRead(result);
+            int byteLength = stream.EndRead(result);
 
-            if (byteLenght <= 0) {
-                Debug.Log("Disconnecting client tcp... DATA LENGHT < 4");
+            if (byteLength <= 0) {
+                Debug.Log("Disconnecting client tcp... DATA LENGTH < 4");
                 Server.instance.disconnectPlayer(id);
                 return;
             }
 
-            byte[] data = new byte[byteLenght];
-            System.Array.Copy(recieveBuffer, data, byteLenght);
+            byte[] data = new byte[byteLength];
+            System.Array.Copy(receiveBuffer, data, byteLength);
             receiveData.Reset(handleData(data));
 
-            stream.BeginRead(recieveBuffer, 0, dataBufferSize, receiveCallback, null);
+            stream.BeginRead(receiveBuffer, 0, dataBufferSize, receiveCallback, null);
         } catch (System.ObjectDisposedException) {
             // Socket closed by disconnect().
         } catch (System.Exception e) {
@@ -51,17 +51,17 @@ public class TcpServerController {
     }
 
     private bool handleData(byte[] data) {
-        int packetLenght = 0;
+        int packetLength = 0;
 
         receiveData.SetBytes(data);
 
         if (receiveData.UnreadLength() >= 4) {
-            packetLenght = receiveData.ReadInt();
-            if (packetLenght <= 0) return true;
+            packetLength = receiveData.ReadInt();
+            if (packetLength <= 0) return true;
         }
 
-        while (packetLenght > 0 && packetLenght <= receiveData.UnreadLength()) {
-            byte[] packetBytes = receiveData.ReadBytes(packetLenght);
+        while (packetLength > 0 && packetLength <= receiveData.UnreadLength()) {
+            byte[] packetBytes = receiveData.ReadBytes(packetLength);
             Packet packet = new Packet(packetBytes);
 
             string method = packet.ReadString();
@@ -74,15 +74,15 @@ public class TcpServerController {
                 theMethod.Invoke(Server.instance, new object[] { packet });
             });
 
-            packetLenght = 0;
+            packetLength = 0;
 
             if (receiveData.UnreadLength() >= 4) {
-                packetLenght = receiveData.ReadInt();
-                if (packetLenght <= 0) return true;
+                packetLength = receiveData.ReadInt();
+                if (packetLength <= 0) return true;
             }
         }
 
-        return packetLenght <= 1;
+        return packetLength <= 1;
     }
 
     public void sendData(Packet packet) {
@@ -98,7 +98,7 @@ public class TcpServerController {
         socket?.Close();
         stream = null;
         receiveData = null;
-        recieveBuffer = null;
+        receiveBuffer = null;
         socket = null;
     }
 }

@@ -8,7 +8,7 @@ public class TcpClientController {
     private int retryCount = 0;
     private TcpClient socket;
     private NetworkStream stream;
-    private byte[] recieveBuffer;
+    private byte[] receiveBuffer;
     private Packet receiveData;
     private string ip;
     private int port;
@@ -43,7 +43,7 @@ public class TcpClientController {
         socket.SendBufferSize = dataBufferSize;
 
         receiveData = new Packet();
-        recieveBuffer = new byte[dataBufferSize];
+        receiveBuffer = new byte[dataBufferSize];
 
         retryCount = 10;
         socket.BeginConnect(ip, port, connectCallback, socket);
@@ -55,7 +55,7 @@ public class TcpClientController {
             if (!socket.Connected) return;
 
             stream = socket.GetStream();
-            stream.BeginRead(recieveBuffer, 0, dataBufferSize, receiveCallback, null);
+            stream.BeginRead(receiveBuffer, 0, dataBufferSize, receiveCallback, null);
         } catch (System.Exception e) {
             if (retryCount > 0) {
                 retryCount--;
@@ -71,19 +71,19 @@ public class TcpClientController {
 
     private void receiveCallback(System.IAsyncResult result) {
         try {
-            int byteLenght = stream.EndRead(result);
+            int byteLength = stream.EndRead(result);
 
-            if (byteLenght <= 0) {
+            if (byteLength <= 0) {
                 Debug.Log("Server closed the tcp connection.");
                 ThreadManager.ExecuteOnMainThread(() => Client.instance?.disconnect());
                 return;
             }
 
-            byte[] data = new byte[byteLenght];
-            System.Array.Copy(recieveBuffer, data, byteLenght);
+            byte[] data = new byte[byteLength];
+            System.Array.Copy(receiveBuffer, data, byteLength);
             receiveData.Reset(handleData(data));
 
-            stream.BeginRead(recieveBuffer, 0, dataBufferSize, receiveCallback, null);
+            stream.BeginRead(receiveBuffer, 0, dataBufferSize, receiveCallback, null);
         } catch (ObjectDisposedException) {
             // Socket closed by disconnect().
         } catch (System.Exception e) {
@@ -93,7 +93,7 @@ public class TcpClientController {
     }
 
     private bool handleData(byte[] data) {
-        int packetLenght = 0;
+        int packetLength = 0;
 
         receiveData.SetBytes(data);
         totalBytesReceived += data.Length;
@@ -101,12 +101,12 @@ public class TcpClientController {
         packetsReceived++;
 
         if (receiveData.UnreadLength() >= 4) {
-            packetLenght = receiveData.ReadInt();
-            if (packetLenght <= 0) return true;
+            packetLength = receiveData.ReadInt();
+            if (packetLength <= 0) return true;
         }
 
-        while (packetLenght > 0 && packetLenght <= receiveData.UnreadLength()) {
-            byte[] packetBytes = receiveData.ReadBytes(packetLenght);
+        while (packetLength > 0 && packetLength <= receiveData.UnreadLength()) {
+            byte[] packetBytes = receiveData.ReadBytes(packetLength);
             Packet packet = new Packet(packetBytes);
 
             string method = packet.ReadString();
@@ -119,15 +119,15 @@ public class TcpClientController {
                 theMethod.Invoke(Client.instance, new object[] { packet });
             });
 
-            packetLenght = 0;
+            packetLength = 0;
 
             if (receiveData.UnreadLength() >= 4) {
-                packetLenght = receiveData.ReadInt();
-                if (packetLenght <= 0) return true;
+                packetLength = receiveData.ReadInt();
+                if (packetLength <= 0) return true;
             }
         }
 
-        return packetLenght <= 1;
+        return packetLength <= 1;
     }
 
 
@@ -169,7 +169,7 @@ public class TcpClientController {
         socket?.Close();
         stream = null;
         receiveData = null;
-        recieveBuffer = null;
+        receiveBuffer = null;
         socket = null;
         totalBytesSent = 0;
         totalBytesReceived = 0;

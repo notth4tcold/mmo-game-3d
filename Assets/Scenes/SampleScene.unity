@@ -206,7 +206,7 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls:
       - m_Target: {fileID: 1553726682}
-        m_TargetAssemblyTypeName: InstanciateSceneController, Assembly-CSharp
+        m_TargetAssemblyTypeName: InstantiateSceneController, Assembly-CSharp
         m_MethodName: OnClientInstance
         m_Mode: 1
         m_Arguments:
@@ -629,7 +629,7 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls:
       - m_Target: {fileID: 1553726682}
-        m_TargetAssemblyTypeName: InstanciateSceneController, Assembly-CSharp
+        m_TargetAssemblyTypeName: InstantiateSceneController, Assembly-CSharp
         m_MethodName: OnServerInstance
         m_Mode: 1
         m_Arguments:
@@ -1354,7 +1354,7 @@ GameObject:
   - component: {fileID: 1553726683}
   - component: {fileID: 1553726684}
   m_Layer: 0
-  m_Name: InstanciateSceneController
+  m_Name: InstantiateSceneController
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0

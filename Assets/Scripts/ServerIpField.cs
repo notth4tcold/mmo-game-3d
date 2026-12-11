@@ -7,7 +7,7 @@ using UnityEngine;
 public class ServerIpField : MonoBehaviour {
     void Start() {
         var input = GetComponent<TMP_InputField>();
-        input.text = InstanciateSceneController.serverIp;
-        input.onValueChanged.AddListener(value => InstanciateSceneController.serverIp = value.Trim());
+        input.text = InstantiateSceneController.serverIp;
+        input.onValueChanged.AddListener(value => InstantiateSceneController.serverIp = value.Trim());
     }
 }

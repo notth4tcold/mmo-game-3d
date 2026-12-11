@@ -1,8 +1,8 @@
 ﻿using UnityEngine.SceneManagement;
 using UnityEngine;
 
-public class InstanciateSceneController : MonoBehaviour {
-    public static InstanciateSceneController Instance;
+public class InstantiateSceneController : MonoBehaviour {
+    public static InstantiateSceneController Instance;
 
     public GameObject client;
     public GameObject server;

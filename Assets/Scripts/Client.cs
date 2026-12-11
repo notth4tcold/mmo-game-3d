@@ -131,7 +131,7 @@ public class Client : MonoBehaviour {
         if (duration > 0f) quitAtTime = Time.realtimeSinceStartup + duration;
 
         metricsStartTime = lastMetricsTime = Time.realtimeSinceStartup;
-        this.ip = InstanciateSceneController.serverIp;
+        this.ip = InstantiateSceneController.serverIp;
         this.port = NetConfig.Port;
         this.connectStartTime = Time.realtimeSinceStartup;
         Debug.Log("Connecting to server at " + this.ip + ":" + this.port);
@@ -212,7 +212,7 @@ public class Client : MonoBehaviour {
             player.playerController.movePlayer(player.id == id ? inputFor(tick) : player.lastInputs);
         }
         foreach (var player in players.Values) player.visual?.BeforeTick();
-        InstanciateSceneController.Instance.clientPhysicsScene.Simulate(NetConfig.TickInterval);
+        InstantiateSceneController.Instance.clientPhysicsScene.Simulate(NetConfig.TickInterval);
     }
 
     // Demo -interpolation: remote players are drawn where the server had them

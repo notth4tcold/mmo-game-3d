@@ -21,7 +21,7 @@ public class UdpServerController {
             udpListener.BeginReceive(udpReceiveCallback, null);
 
             if (data.Length < 4) {
-                Debug.Log("Err. receiving udp data! DATA LENGHT < 4");
+                Debug.Log("Err. receiving udp data! DATA LENGTH < 4");
                 return;
             }
 

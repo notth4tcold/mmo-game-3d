@@ -79,7 +79,7 @@ public class Server : MonoBehaviour {
         }
 
         foreach (var player in players.Values) player.visual?.BeforeTick();
-        InstanciateSceneController.Instance.serverPhysicsScene.Simulate(NetConfig.TickInterval);
+        InstantiateSceneController.Instance.serverPhysicsScene.Simulate(NetConfig.TickInterval);
         currentTick = tick + 1;
         ticksSinceMetrics++;
 

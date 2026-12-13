@@ -27,11 +27,6 @@ public class ServerPlayer {
     public uint lastInputTickReceived { get; private set; }
     public Inputs lastAppliedInput { get; private set; } = new Inputs();
 
-    // Metrics, reset every second by the server.
-    public int ticksSimulated;
-    public int missingInputs;
-    public int lateInputs;
-
     public ServerPlayer(string id) {
         this.id = id;
     }
@@ -43,10 +38,7 @@ public class ServerPlayer {
         }
 
         // The server already simulated this tick without it.
-        if (inputs.tick < serverTick) {
-            if (inputs.tick == lastInputTickReceived) lateInputs++;
-            return;
-        }
+        if (inputs.tick < serverTick) return;
 
         int index = (int)(inputs.tick % NetConfig.BufferSize);
         Inputs existing = inputBuffer[index];
@@ -62,7 +54,6 @@ public class ServerPlayer {
     // The input for this tick; a missing one is replaced by the last input applied,
     // rather than stalling (Gaffer "State Synchronization").
     public Inputs takeInput(uint tick) {
-        ticksSimulated++;
         int index = (int)(tick % NetConfig.BufferSize);
         Inputs inputs = inputBuffer[index];
 
@@ -72,7 +63,6 @@ public class ServerPlayer {
             return inputs;
         }
 
-        missingInputs++;
         lastAppliedInput = lastAppliedInput.WithTick(tick);
         return lastAppliedInput;
     }

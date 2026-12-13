@@ -34,11 +34,6 @@ public class Server : MonoBehaviour {
     private readonly bool[] spawnPointUsed = new bool[spawnPoints.Length];
     private int maxPlayers => spawnPoints.Length;
 
-    private float metricsStartTime;
-    private float lastMetricsTime;
-    private int ticksSinceMetrics;
-    private int stackedTicks;
-
     private void Awake() {
         if (instance != null && instance != this) {
             Destroy(this.gameObject);
@@ -51,7 +46,6 @@ public class Server : MonoBehaviour {
     void Start() {
         port = NetConfig.Port;
         startServer();
-        metricsStartTime = lastMetricsTime = Time.realtimeSinceStartup;
     }
 
     void Update() {
@@ -63,8 +57,6 @@ public class Server : MonoBehaviour {
             timer -= NetConfig.TickInterval;
             handleTick();
         }
-
-        logMetrics();
     }
 
     void handleTick() {
@@ -81,20 +73,6 @@ public class Server : MonoBehaviour {
         foreach (var player in players.Values) player.visual?.BeforeTick();
         InstantiateSceneController.Instance.serverPhysicsScene.Simulate(NetConfig.TickInterval);
         currentTick = tick + 1;
-        ticksSinceMetrics++;
-
-        // Test metric: ticks a cube spends resting on top of another cube.
-        foreach (var top in players.Values) {
-            if (!top.active || Mathf.Abs(top.rb.velocity.y) > 0.5f) continue;
-            foreach (var bottom in players.Values) {
-                if (bottom == top || !bottom.active) continue;
-                Vector3 d = top.rb.position - bottom.rb.position;
-                if (d.y > 0.8f && d.y < 1.2f && Mathf.Abs(d.x) < 1f && Mathf.Abs(d.z) < 1f) {
-                    stackedTicks++;
-                    break;
-                }
-            }
-        }
 
         broadcastState();
     }
@@ -301,40 +279,6 @@ public class Server : MonoBehaviour {
         sendTcpDataToAll(id, packet);
 
         Debug.Log("[SERVER] player " + id + " (" + player.username + ") disconnected (" + this.players.Count + " connected)");
-    }
-
-    void logMetrics() {
-        float now = Time.realtimeSinceStartup;
-        float elapsed = now - lastMetricsTime;
-        if (elapsed < 1f) return;
-
-        float t = now - metricsStartTime;
-        int contacts = 0;
-        foreach (var player in players.Values) {
-            if (player.playerController == null) continue;
-            contacts += player.playerController.playerContacts;
-            player.playerController.playerContacts = 0;
-        }
-
-        Debug.Log("[METRIC] role=server t=" + NetConfig.F(t, "F1") + " tick=" + currentTick +
-                  " tps=" + NetConfig.F(ticksSinceMetrics / elapsed, "F1") + " players=" + players.Count +
-                  " active=" + players.Values.Count(p => p.active) + " contacts=" + (contacts / 2) +
-                  " stacked=" + stackedTicks);
-        stackedTicks = 0;
-
-        foreach (var player in players.Values) {
-            if (!player.spawned) continue;
-            Debug.Log("[METRIC] role=server-player t=" + NetConfig.F(t, "F1") + " id=" + player.id +
-                      " active=" + (player.active ? 1 : 0) + " ticks=" + player.ticksSimulated +
-                      " missing=" + player.missingInputs + " late=" + player.lateInputs +
-                      " buffered=" + player.bufferedInputs(currentTick));
-            player.ticksSimulated = 0;
-            player.missingInputs = 0;
-            player.lateInputs = 0;
-        }
-
-        ticksSinceMetrics = 0;
-        lastMetricsTime = now;
     }
 
     private void OnApplicationQuit() {

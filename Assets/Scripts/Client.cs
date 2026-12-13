@@ -89,32 +89,12 @@ public class Client : MonoBehaviour {
     // Demo mode -interpolation: every server state, kept to draw remote players in the past.
     private readonly ServerState[] interpolationBuffer = new ServerState[NetConfig.BufferSize];
 
-    // Automated tests: -bot <seed> drives the player, -duration <s> quits after a while.
+    // Optional bot input and session timer.
     private BotInput bot;
     private float quitAtTime = -1f;
 
-    private class Counters {
-        public int ticks, states, corrections, localCorrections, rewoundTicks, hardResyncs;
-        public int localJumps, remoteJumps, snaps;
-        public float maxError, maxLocalError, maxVisualError, maxAngleError;
-
-        public void add(Counters other) {
-            ticks += other.ticks; states += other.states; corrections += other.corrections;
-            localCorrections += other.localCorrections; rewoundTicks += other.rewoundTicks;
-            hardResyncs += other.hardResyncs;
-            localJumps += other.localJumps; remoteJumps += other.remoteJumps;
-            snaps += other.snaps;
-            maxError = Mathf.Max(maxError, other.maxError);
-            maxLocalError = Mathf.Max(maxLocalError, other.maxLocalError);
-            maxVisualError = Mathf.Max(maxVisualError, other.maxVisualError);
-            maxAngleError = Mathf.Max(maxAngleError, other.maxAngleError);
-        }
-    }
-
-    private Counters second = new Counters();
-    private readonly Counters total = new Counters();
-    private float metricsStartTime;
-    private float lastMetricsTime;
+    private int ticksSinceRateUpdate;
+    private float lastRateUpdate;
 
     private void Awake() {
         if (instance != null && instance != this) {
@@ -130,7 +110,7 @@ public class Client : MonoBehaviour {
         float duration = NetConfig.GetFloat("-duration", -1f);
         if (duration > 0f) quitAtTime = Time.realtimeSinceStartup + duration;
 
-        metricsStartTime = lastMetricsTime = Time.realtimeSinceStartup;
+        lastRateUpdate = Time.realtimeSinceStartup;
         this.ip = InstantiateSceneController.serverIp;
         this.port = NetConfig.Port;
         this.connectStartTime = Time.realtimeSinceStartup;
@@ -171,11 +151,11 @@ public class Client : MonoBehaviour {
             handleTick();
         }
 
-        logMetrics();
+        updateTickRate();
 
         if (quitAtTime > 0f && Time.realtimeSinceStartup >= quitAtTime) {
             quitAtTime = -1f;
-            Debug.Log("[CLIENT] test duration reached, quitting");
+            Debug.Log("[CLIENT] session duration reached, quitting");
             Application.Quit();
         }
     }
@@ -202,7 +182,7 @@ public class Client : MonoBehaviour {
         }
 
         currentTick = tick + 1;
-        second.ticks++;
+        ticksSinceRateUpdate++;
     }
 
     void simulateTick(uint tick) {
@@ -300,7 +280,6 @@ public class Client : MonoBehaviour {
         if (hasServerState && state.tick <= lastServerStateTick) return;
         hasServerState = true;
         lastServerStateTick = state.tick;
-        second.states++;
 
         foreach (var playerState in state.players) {
             if (playerState.id != id && players.TryGetValue(playerState.id, out Player remote)) {
@@ -329,7 +308,6 @@ public class Client : MonoBehaviour {
             applyServerState(state);
             foreach (var player in players.Values) player.visual?.ResetInterpolation();
             currentTick = state.tick;
-            second.hardResyncs++;
             return;
         }
 
@@ -378,7 +356,6 @@ public class Client : MonoBehaviour {
 
     void hardResync(int ticks) {
         lastHardResyncTime = Time.realtimeSinceStartup;
-        second.hardResyncs++;
         leadInitialized = false;
 
         // Skipped ticks repeat the last input, which is what the server does for them.
@@ -397,10 +374,6 @@ public class Client : MonoBehaviour {
     void reconcile(ServerState state) {
         StatePayload predicted = stateBuffer[state.tick % NetConfig.BufferSize];
         bool mispredicted = predicted == null || predicted.tick != state.tick;
-        float maxError = 0f;
-        float localError = 0f;
-        float maxAngleError = 0f;
-        bool localWrong = predicted == null || predicted.tick != state.tick;
 
         if (!mispredicted) {
             foreach (var serverPlayer in state.players) {
@@ -415,24 +388,10 @@ public class Client : MonoBehaviour {
                 float angle = Quaternion.Angle(serverPlayer.rotation, mine.rotation);
                 bool wrong = error > NetConfig.PositionTolerance || angle > NetConfig.RotationToleranceDegrees;
                 if (wrong) mispredicted = true;
-
-                maxError = Mathf.Max(maxError, error);
-                maxAngleError = Mathf.Max(maxAngleError, angle);
-                if (serverPlayer.id == id) {
-                    localError = error;
-                    localWrong = wrong;
-                }
             }
         }
 
         if (!mispredicted) return;
-
-        second.corrections++;
-        if (localWrong) second.localCorrections++;
-        second.maxAngleError = Mathf.Max(second.maxAngleError, maxAngleError);
-        second.maxError = Mathf.Max(second.maxError, maxError);
-        second.maxLocalError = Mathf.Max(second.maxLocalError, localError);
-        second.rewoundTicks += (int)(currentTick - state.tick);
 
         foreach (var player in players.Values) player.visual?.BeginCorrection();
 
@@ -576,39 +535,14 @@ public class Client : MonoBehaviour {
         this.udp.sendData(packet);
     }
 
-    void logMetrics() {
+    void updateTickRate() {
         float now = Time.realtimeSinceStartup;
-        float elapsed = now - lastMetricsTime;
+        float elapsed = now - lastRateUpdate;
         if (elapsed < 1f) return;
 
-        foreach (var player in players.Values) {
-            if (player.visual == null) continue;
-            second.maxVisualError = Mathf.Max(second.maxVisualError, player.visual.currentError);
-            if (player.id == id) second.localJumps += player.visual.jumps;
-            else second.remoteJumps += player.visual.jumps;
-            second.snaps += player.visual.snaps;
-            player.visual.jumps = player.visual.snaps = 0;
-        }
-
-        tickRateCheck = second.ticks / elapsed;
-        if (isReady) {
-            Debug.Log("[METRIC] role=client id=" + id + " t=" + NetConfig.F(now - metricsStartTime, "F1") +
-                      " tick=" + currentTick + " tps=" + NetConfig.F(tickRateCheck, "F1") +
-                      " rtt=" + NetConfig.F(rttMs, "F1") + " lead=" + NetConfig.F(leadAverage, "F1") +
-                      " target=" + NetConfig.F(targetLead, "F1") + " states=" + second.states +
-                      " corr=" + second.corrections + " localCorr=" + second.localCorrections +
-                      " rewound=" + second.rewoundTicks + " maxErr=" + NetConfig.F(second.maxError, "F3") +
-                      " maxLocalErr=" + NetConfig.F(second.maxLocalError, "F3") +
-                      " visErr=" + NetConfig.F(second.maxVisualError, "F3") + " maxAngle=" + NetConfig.F(second.maxAngleError, "F1") +
-                      " jumps=" + second.localJumps + " remoteJumps=" + second.remoteJumps +
-                      " fps=" + NetConfig.F(1f / Time.smoothDeltaTime, "F0") +
-                      " resync=" + second.hardResyncs +
-                      " players=" + players.Count);
-            total.add(second);
-        }
-
-        second = new Counters();
-        lastMetricsTime = now;
+        tickRateCheck = ticksSinceRateUpdate / elapsed;
+        ticksSinceRateUpdate = 0;
+        lastRateUpdate = now;
     }
 
     public void disconnect() {
@@ -633,12 +567,6 @@ public class Client : MonoBehaviour {
     }
 
     private void OnApplicationQuit() {
-        Debug.Log("[SUMMARY] role=client id=" + id + " ticks=" + total.ticks + " corr=" + total.corrections +
-                  " localCorr=" + total.localCorrections + " rewound=" + total.rewoundTicks +
-                  " maxErr=" + NetConfig.F(total.maxError, "F3") + " maxLocalErr=" + NetConfig.F(total.maxLocalError, "F3") +
-                  " visErr=" + NetConfig.F(total.maxVisualError, "F3") + " resync=" + total.hardResyncs +
-                  " jumps=" + total.localJumps + " remoteJumps=" + total.remoteJumps +
-                  " snaps=" + total.snaps);
         disconnect();
     }
 }

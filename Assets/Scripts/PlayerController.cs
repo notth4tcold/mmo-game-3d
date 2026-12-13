@@ -30,11 +30,4 @@ public class PlayerController : MonoBehaviour {
             rb.AddForce(Vector3.up * moveSpeed, ForceMode.VelocityChange);
         }
     }
-
-    // Test metric: contacts with other players since the server last read it.
-    public int playerContacts;
-
-    void OnCollisionEnter(Collision collision) {
-        if (collision.rigidbody != null && collision.rigidbody.GetComponent<PlayerController>() != null) playerContacts++;
-    }
 }

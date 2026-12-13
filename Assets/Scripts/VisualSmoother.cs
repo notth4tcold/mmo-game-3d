@@ -30,17 +30,6 @@ public class VisualSmoother : MonoBehaviour {
     private Vector3 renderPositionBeforeCorrection;
     private Quaternion renderRotationBeforeCorrection;
 
-    public float currentError => errorOffset.magnitude;
-
-    // Test metric: frames where the drawn cube's velocity changed abruptly
-    // (a visible pop), and teleports. Read and reset by the Client every second.
-    // A head-on hit between two cubes changes velocity by up to ~10 m/s in a tick.
-    private const float maxVelocityChange = 15f;
-    public int jumps, snaps;
-    private Vector3 lastDrawnPosition;
-    private bool hasDrawn, hasVelocity;
-    private Vector3 lastDrawnVelocity;
-
     // alpha: how far (0..1) the owner's clock is into the next tick.
     public static VisualSmoother Create(Rigidbody target, Color color, Func<float> alpha) {
         var visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -85,7 +74,6 @@ public class VisualSmoother : MonoBehaviour {
         errorOffset = renderPositionBeforeCorrection - interpolatedPosition;
         rotationError = renderRotationBeforeCorrection * Quaternion.Inverse(interpolatedRotation);
         if (errorOffset.magnitude > snapDistance) {
-            snaps++;
             errorOffset = Vector3.zero;
             rotationError = Quaternion.identity;
         }
@@ -109,17 +97,6 @@ public class VisualSmoother : MonoBehaviour {
         float rotationBlend = 1f - Mathf.Pow(0.5f, dt / errorHalfLife);
         rotationError = Quaternion.Slerp(rotationError, Quaternion.identity, rotationBlend);
 
-        Vector3 drawn = interpolatedPosition + errorOffset;
-        // A pop is a sudden change of the drawn velocity (smooth fast motion is fine).
-        if (hasDrawn && dt > 0f) {
-            Vector3 velocity = (drawn - lastDrawnPosition) / dt;
-            if (hasVelocity && (velocity - lastDrawnVelocity).magnitude > maxVelocityChange) jumps++;
-            lastDrawnVelocity = velocity;
-            hasVelocity = true;
-        }
-        lastDrawnPosition = drawn;
-        hasDrawn = true;
-
-        transform.SetPositionAndRotation(drawn, rotationError * interpolatedRotation);
+        transform.SetPositionAndRotation(interpolatedPosition + errorOffset, rotationError * interpolatedRotation);
     }
 }

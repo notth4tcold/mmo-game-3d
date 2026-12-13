@@ -1,6 +1,6 @@
 ﻿using UnityEngine;
 
-// Scripted inputs for automated tests (-bot <seed>). Holds a direction for a random
+// Scripted inputs for bot players (-bot <seed>). Holds a direction for a random
 // stretch of ticks, often heading for the arena centre so bots collide with each other.
 public class BotInput {
     private readonly System.Random rng;

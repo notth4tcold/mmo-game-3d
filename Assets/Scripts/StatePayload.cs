@@ -5,12 +5,6 @@ public class StatePayload {
     public uint tick { get; private set; }
     public Dictionary<string, PlayerState> playerstates = new Dictionary<string, PlayerState>();
 
-    public StatePayload() { }
-
-    public StatePayload(uint tick) {
-        this.tick = tick;
-    }
-
     public StatePayload(uint tick, Dictionary<string, Player> players) {
         this.tick = tick;
 

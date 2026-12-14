@@ -411,7 +411,7 @@ public class Client : MonoBehaviour {
             if (NetConfig.Interpolation && isReady && serverPlayer.id != id) continue; // drawn from the past
             player.rb.position = serverPlayer.position;
             player.rb.rotation = serverPlayer.rotation;
-            player.rb.velocity = serverPlayer.velocity;
+            player.rb.linearVelocity = serverPlayer.velocity;
             player.rb.angularVelocity = serverPlayer.angularVelocity;
         }
     }

@@ -1,6 +1,6 @@
 # mmo-game-3d
 
-Protótipo multiplayer em **Unity 2022.3.29f1**. Até oito jogadores controlam cubos que andam, levitam e colidem. O cliente prevê o movimento para responder aos controles enquanto o servidor simula o estado oficial da partida.
+Protótipo multiplayer em **Unity 6.7 LTS (6000.7.0f1)**. Até oito jogadores controlam cubos que andam, levitam e colidem. O cliente prevê o movimento para responder aos controles enquanto o servidor simula o estado oficial da partida.
 
 ![Jogo rodando sem lag](Docs/img/jogo-sem-lag.png)
 
@@ -31,7 +31,7 @@ A porta padrão é **8888** para TCP e UDP. Se estiver na mesma rede do servidor
 
 ### Gerar o build
 
-No Unity, abra **File → Build Settings**, selecione Linux ou Windows e clique em **Build**. [SampleScene](Assets/Scenes/SampleScene.unity) abre o menu. [PhysicsTest](Assets/Scenes/PhysicsTest.unity) é a arena que o jogo carrega para a simulação. As duas cenas já estão na lista de build.
+No Unity, abra **File → Build Profiles**, selecione um perfil para Linux ou Windows e clique em **Build**. [SampleScene](Assets/Scenes/SampleScene.unity) abre o menu. [PhysicsTest](Assets/Scenes/PhysicsTest.unity) é a arena que o jogo carrega para a simulação. As duas cenas já estão na lista de build.
 
 Salve em `Builds/Linux/mmo.x86_64` ou `Builds/Windows/mmo.exe`. Os exemplos abaixo são para Linux e partem da raiz do projeto.
 
@@ -133,7 +133,7 @@ Com latência, o cubo azul pode aparecer à frente do vermelho porque o cliente 
 
 ## Mapa dos arquivos
 
-Os 21 scripts C# do projeto ficam em [Assets/Scripts](Assets/Scripts).
+Os 21 scripts C# do jogo ficam em [Assets/Scripts](Assets/Scripts). A pasta `Assets/TextMesh Pro` contém os recursos e exemplos importados do TextMesh Pro, incluindo as fontes usadas no menu.
 
 | Arquivo | Responsabilidade |
 |---|---|

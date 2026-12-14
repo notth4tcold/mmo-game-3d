@@ -19,13 +19,13 @@ public class PlayerController : MonoBehaviour {
 
     public void movePlayer(Inputs inputs) {
         if (inputs == null || rb == null || rb.isKinematic) return;
-        if (rb.velocity.z <= maxSpeed && inputs.up) rb.AddForce(Vector3.forward * moveSpeed, ForceMode.VelocityChange);
-        if (rb.velocity.z >= -maxSpeed && inputs.down) rb.AddForce(Vector3.back * moveSpeed, ForceMode.VelocityChange);
-        if (rb.velocity.x >= -maxSpeed && inputs.left) rb.AddForce(Vector3.left * moveSpeed, ForceMode.VelocityChange);
-        if (rb.velocity.x <= maxSpeed && inputs.right) rb.AddForce(Vector3.right * moveSpeed, ForceMode.VelocityChange);
+        if (rb.linearVelocity.z <= maxSpeed && inputs.up) rb.AddForce(Vector3.forward * moveSpeed, ForceMode.VelocityChange);
+        if (rb.linearVelocity.z >= -maxSpeed && inputs.down) rb.AddForce(Vector3.back * moveSpeed, ForceMode.VelocityChange);
+        if (rb.linearVelocity.x >= -maxSpeed && inputs.left) rb.AddForce(Vector3.left * moveSpeed, ForceMode.VelocityChange);
+        if (rb.linearVelocity.x <= maxSpeed && inputs.right) rb.AddForce(Vector3.right * moveSpeed, ForceMode.VelocityChange);
 
         // Levitate while jump is held: lift every tick below the target height.
-        if (inputs.jump && rb.position.y <= levitateHeight && rb.velocity.y <= maxSpeed && rb.velocity.y >= -maxSpeed) {
+        if (inputs.jump && rb.position.y <= levitateHeight && rb.linearVelocity.y <= maxSpeed && rb.linearVelocity.y >= -maxSpeed) {
             rb.AddForce(Vector3.up * moveSpeed, ForceMode.VelocityChange);
         }
     }

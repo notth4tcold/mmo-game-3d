@@ -18,7 +18,7 @@ public class PlayerState {
         this.id = id;
         this.position = rb.position;
         this.rotation = rb.rotation;
-        this.velocity = rb.velocity;
+        this.velocity = rb.linearVelocity;
         this.angularVelocity = rb.angularVelocity;
     }
 }

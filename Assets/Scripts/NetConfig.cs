@@ -31,6 +31,10 @@ public static class NetConfig {
 
     public static int Port => GetInt("-port", DefaultPort);
 
+    // Cap the simulated round trip at half the tick history to leave room for real latency.
+    private const int MaxSimulatedLagMs = (int)(BufferSize * TickInterval * 1000f / 2f);
+    public static int SimulatedLagMs => Math.Clamp(GetInt("-lag", 0), 0, MaxSimulatedLagMs);
+
     // Demonstration modes (command line only) that switch a technique OFF so its
     // effect can be seen. The normal game uses none of them.
     //   -noprediction      draw only what the server sends; input shows up after a round trip

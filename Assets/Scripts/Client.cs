@@ -134,6 +134,7 @@ public class Client : MonoBehaviour {
 
     void Update() {
         ThreadManager.UpdateMain();
+        udp?.updateLag();
 
         if (connected && !udpConnected && this.udp != null && Time.realtimeSinceStartup >= nextUdpHelloTime) {
             sendUdpHello();
@@ -433,7 +434,7 @@ public class Client : MonoBehaviour {
 
     void connectToUdp() {
         UdpClient socketUdp = new UdpClient(((IPEndPoint)this.tcp.getSocket().Client.LocalEndPoint).Port);
-        this.udp = new UdpClientController(socketUdp, this.ip, this.port);
+        this.udp = new UdpClientController(socketUdp, this.ip, this.port, NetConfig.SimulatedLagMs);
         this.udp.connect();
         sendUdpHello();
     }
@@ -468,10 +469,11 @@ public class Client : MonoBehaviour {
         uint serverTick = packet.ReadUint();
         float requestTime = packet.ReadFloat();
 
-        // By the time our first input reaches the server it has advanced one round trip.
+        // The first input needs the TCP round trip plus its simulated outgoing UDP delay.
         float rtt = Time.realtimeSinceStartup - requestTime;
         rttMs = rtt * 1000f;
-        this.currentTick = serverTick + (uint)Mathf.CeilToInt(rtt / NetConfig.TickInterval) + (uint)initialTargetLead;
+        float firstInputTravelTime = rtt + udp.oneWayDelaySeconds;
+        this.currentTick = serverTick + (uint)Mathf.CeilToInt(firstInputTravelTime / NetConfig.TickInterval) + (uint)initialTargetLead;
 
         var playerGO = Instantiate(this.playerPrefab, gameObject.scene) as GameObject;
         playerGO.name = "Client player " + id;

@@ -3,12 +3,17 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System;
+using System.Collections.Generic;
 
 public class UdpClientController {
     private IPEndPoint endPoint;
     private UdpClient socket;
     private string ip;
     private int port;
+
+    public float oneWayDelaySeconds { get; }
+    private readonly Queue<(double due, byte[] data)> delayedSends = new Queue<(double, byte[])>();
+    private readonly Queue<(double due, string method, Packet packet)> delayedReceives = new Queue<(double, string, Packet)>();
 
     public long totalBytesSent { get; private set; }
     public long totalBytesReceived { get; private set; }
@@ -27,12 +32,13 @@ public class UdpClientController {
     public int packetsReceived { get; private set; }
     private DateTime lastCheck;
 
-    public UdpClientController(UdpClient socket, string ip, int port) {
+    public UdpClientController(UdpClient socket, string ip, int port, int roundTripLagMs = 0) {
         this.socket = socket;
         this.port = port;
         this.ip = ip;
         this.endPoint = new IPEndPoint(IPAddress.Parse(ip), port);
         this.lastCheck = DateTime.Now;
+        oneWayDelaySeconds = Mathf.Max(0, roundTripLagMs) / 2000f;
     }
 
     public void connect() {
@@ -41,9 +47,13 @@ public class UdpClientController {
     }
 
     private void receiveCallback(System.IAsyncResult result) {
+        UdpClient receivingSocket = socket;
+        if (receivingSocket == null) return;
+
         try {
-            byte[] data = socket.EndReceive(result, ref endPoint);
-            socket.BeginReceive(receiveCallback, null);
+            IPEndPoint sender = null;
+            byte[] data = receivingSocket.EndReceive(result, ref sender);
+            receivingSocket.BeginReceive(receiveCallback, null);
             if (data.Length < 4) {
                 Debug.Log("Err. receiving udp data! DATA LENGTH < 4");
                 return;
@@ -54,7 +64,9 @@ public class UdpClientController {
             // Socket closed by disconnect().
         } catch (System.Exception e) {
             Debug.Log("Err. receiving udp data! " + e.Message);
-            ThreadManager.ExecuteOnMainThread(() => Client.instance?.disconnect());
+            ThreadManager.ExecuteOnMainThread(() => {
+                if (socket != null) Client.instance?.disconnect();
+            });
         }
     }
 
@@ -69,22 +81,53 @@ public class UdpClientController {
 
         // Network callbacks run on a socket thread; game state is only touched on the main thread.
         ThreadManager.ExecuteOnMainThread(() => {
-            if (Client.instance == null) return;
-            MethodInfo theMethod = Client.instance.GetType().GetMethod(method);
-            if (theMethod == null) { Debug.LogWarning("Unknown udp message " + method); return; }
-            theMethod.Invoke(Client.instance, new object[] { packet });
+            if (socket == null) return;
+            if (oneWayDelaySeconds > 0f) {
+                delayedReceives.Enqueue((Time.realtimeSinceStartupAsDouble + oneWayDelaySeconds, method, packet));
+            } else {
+                dispatchPacket(method, packet);
+            }
         });
     }
 
+    private void dispatchPacket(string method, Packet packet) {
+        if (Client.instance == null) return;
+        MethodInfo theMethod = Client.instance.GetType().GetMethod(method);
+        if (theMethod == null) { Debug.LogWarning("Unknown udp message " + method); return; }
+        theMethod.Invoke(Client.instance, new object[] { packet });
+    }
+
     public void sendData(Packet packet) {
+        if (socket == null) return;
+        byte[] data = packet.ToArray();
+        if (oneWayDelaySeconds > 0f) {
+            delayedSends.Enqueue((Time.realtimeSinceStartupAsDouble + oneWayDelaySeconds, data));
+        } else {
+            sendDatagram(data);
+        }
+    }
+
+    private void sendDatagram(byte[] data) {
         try {
-            if (socket == null) return;
-            socket.BeginSend(packet.ToArray(), packet.Length(), null, null);
-            totalBytesSent += packet.Length();
+            socket.BeginSend(data, data.Length, null, null);
+            totalBytesSent += data.Length;
             totalPacketsSent++;
             packetsSent++;
         } catch {
             Debug.Log("Err. sending udp to server!");
+        }
+    }
+
+    // Both queues are processed on the main thread, using real time rather than simulation ticks.
+    public void updateLag() {
+        if (oneWayDelaySeconds == 0f) return;
+        double now = Time.realtimeSinceStartupAsDouble;
+        while (delayedSends.Count > 0 && delayedSends.Peek().due <= now) {
+            sendDatagram(delayedSends.Dequeue().data);
+        }
+        while (delayedReceives.Count > 0 && delayedReceives.Peek().due <= now) {
+            var incoming = delayedReceives.Dequeue();
+            dispatchPacket(incoming.method, incoming.packet);
         }
     }
 
@@ -110,6 +153,8 @@ public class UdpClientController {
         socket?.Close();
         endPoint = null;
         socket = null;
+        delayedSends.Clear();
+        delayedReceives.Clear();
         totalBytesSent = 0;
         totalBytesReceived = 0;
         totalPacketsSent = 0;

@@ -52,6 +52,7 @@ Para entrar numa partida em outra máquina, rode `./Builds/Linux/mmo.x86_64 -cli
 | `-ip <endereço>` | Define o destino do cliente. O padrão é `127.0.0.1`. |
 | `-port <porta>` | Define a porta TCP e UDP. Use o mesmo número no servidor e nos clientes. O padrão é `8888`. |
 | `-bot [seed]` | Controla o jogador do cliente automaticamente. A seed padrão é `1`. |
+| `-lag <ms>` | Adiciona latência UDP ao cliente, em milissegundos de ida e volta. O padrão é `0`. |
 | `-duration <segundos>` | Encerra o processo após esse tempo, contado desde a inicialização do cliente. |
 | `-fps <n>` | Define o FPS alvo, por padrão `120`. Cada passo da física continua com duração de 1/120 s. |
 
@@ -69,9 +70,21 @@ wait
 
 A seed é um número inteiro que inicializa o sorteio de movimentos. Variar a seed dá aos bots sequências diferentes. Humanos e bots ocupam as mesmas oito vagas do servidor.
 
+### Simular latência
+
+Com um servidor local rodando, abra um bot com 150 ms extras de ida e volta:
+
+```bash
+./Builds/Linux/mmo.x86_64 -client -bot 1 -lag 150
+```
+
+Esse cliente espera 75 ms antes de enviar cada pacote UDP e 75 ms antes de processar cada pacote UDP recebido. O atraso se soma à latência real e aparece no `RTT` do cliente. O TCP e as conexões dos outros clientes seguem no ritmo normal. A flag também funciona com teclado.
+
+Use um valor inteiro. `0` desliga a simulação. Valores acima de 4266 ms são limitados a metade do histórico de ticks.
+
 ### Modos de demonstração
 
-Rode primeiro com `-server -client` e depois repita com uma das opções abaixo. Na mesma janela você vê o cubo azul do cliente e o vermelho do servidor. Com latência maior, o efeito de cada modo fica mais visível.
+Rode primeiro com `-server -client -lag 150` e depois repita com uma das opções abaixo. Na mesma janela você vê o cubo azul do cliente e o vermelho do servidor.
 
 | Opção | O que observar |
 |---|---|

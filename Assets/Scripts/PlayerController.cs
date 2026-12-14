@@ -10,11 +10,10 @@ public class PlayerController : MonoBehaviour {
 
     void Awake() {
         rb = GetComponent<Rigidbody>();
-        // Cubes tumble freely when they hit something; rotation is predicted and
-        // reconciled like position.
         rb.constraints = RigidbodyConstraints.None;
         rb.interpolation = RigidbodyInterpolation.None;
-        // Sleeping differs between a body that was just rewound and one that was not.
+        // A rewind restores position, rotation, and velocities, but not the body's sleep state.
+        // Disable automatic sleeping so replaying a tick doesn't depend on whether the body was asleep.
         rb.sleepThreshold = 0f;
     }
 
